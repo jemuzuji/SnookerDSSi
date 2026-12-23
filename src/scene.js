@@ -613,8 +613,8 @@ export class SnookerScene {
     // =========================================================
     // 3. SCULPTED CUSHIONS, ROUNDED POCKET JAWS & SPLIT WOODEN RAILS
     // =========================================================
-    const cornerMouth = spec.pocketRadius * 1.18;
-    const midMouth = spec.pocketRadius * 1.12;
+    const cornerMouth = spec.pocketRadius * 1.04;
+    const midMouth = spec.pocketRadius * 0.98;
     const endCushionW = playW - cornerMouth * 2;
     const sideCushionL = (halfL - cornerMouth) - midMouth;
     const sideCushionCenterZ = (midMouth + (halfL - cornerMouth)) / 2;

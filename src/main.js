@@ -22,6 +22,7 @@ const state = {
   mode: 'bot',     // 'bot' | 'online' | 'pass'
   botDiff: 'medium',
   redCount: 15,
+  aimGuide: true,
   themeKey: 'mahogany',
   sizeKey: '12ft',
 
@@ -163,7 +164,7 @@ function updateHUD() {
   $('p0-box').classList.toggle('active', rules.currentPlayer === 0);
   $('p1-box').classList.toggle('active', rules.currentPlayer === 1);
 
-  $('hud-match-meta').textContent = `${state.redCount}-RED • ${spec.shortLabel}`;
+  $('hud-match-meta').textContent = `${state.redCount}-RED • ${spec.shortLabel}${state.aimGuide ? '' : ' • ปิดเส้น'}`;
   $('hud-break').textContent = rules.currentBreak;
   $('hud-target-text').textContent = `เป้าหมาย: ${rules.getTargetLabel()}`;
   $('hud-reds-left').textContent = `แดงเหลือ ${rules.getRemainingReds(state.balls)}`;
@@ -598,6 +599,7 @@ net.on('connected', ({ role, roomCode }) => {
       sizeKey: state.sizeKey,
       themeKey: state.themeKey,
       redCount: state.redCount,
+      aimGuide: state.aimGuide,
       arServerUrl: state.arServerUrl,
       cloudAnchorRegistered: state.cloudAnchorRegistered,
     });
@@ -607,6 +609,7 @@ net.on('connected', ({ role, roomCode }) => {
         sizeKey: state.sizeKey,
         themeKey: state.themeKey,
         redCount: state.redCount,
+        aimGuide: state.aimGuide,
       });
     }
   } else {
@@ -618,6 +621,10 @@ net.on('connected', ({ role, roomCode }) => {
 net.on('ROOM_CONFIG', (cfg) => {
   state.mode = 'online';
   state.redCount = cfg.redCount;
+  if (typeof cfg.aimGuide === 'boolean') {
+    state.aimGuide = cfg.aimGuide;
+    syncSelectorButtons('#aimguide-selector .seg-btn', 'guide', state.aimGuide ? 'on' : 'off');
+  }
   if (cfg.arServerUrl) {
     state.arServerUrl = saveServerUrl(cfg.arServerUrl);
     const inp = $('input-ar-server');
@@ -629,7 +636,8 @@ net.on('ROOM_CONFIG', (cfg) => {
   applySize(cfg.sizeKey);
   applyTheme(cfg.themeKey);
   updateCalibrationAnchorUI();
-  showToast(`ซิงก์โต๊ะ ${TABLE_SIZES[cfg.sizeKey].label} (${cfg.redCount} แดง) จาก Host แล้ว`);
+  const guideTxt = state.aimGuide ? 'เปิดเส้นเล็ง' : 'ปิดเส้นเล็ง';
+  showToast(`ซิงก์โต๊ะ ${TABLE_SIZES[cfg.sizeKey].label} (${cfg.redCount} แดง • ${guideTxt}) จาก Host แล้ว`);
 });
 
 net.on('CLOUD_ANCHOR_READY', ({ arServerUrl, keypoints }) => {
@@ -642,6 +650,10 @@ net.on('CLOUD_ANCHOR_READY', ({ arServerUrl, keypoints }) => {
 
 net.on('ANCHOR_LOCK', (anchor) => {
   state.redCount = anchor.redCount || state.redCount;
+  if (typeof anchor.aimGuide === 'boolean') {
+    state.aimGuide = anchor.aimGuide;
+    syncSelectorButtons('#aimguide-selector .seg-btn', 'guide', state.aimGuide ? 'on' : 'off');
+  }
   if (anchor.sizeKey) applySize(anchor.sizeKey);
   if (anchor.themeKey) applyTheme(anchor.themeKey);
   $('cal-dist-slider').value = anchor.distance || 2.3;
@@ -664,6 +676,10 @@ net.on('ANCHOR_SYNCED', () => {
 net.on('START_MATCH', (anchor) => {
   if (anchor) {
     if (anchor.redCount) state.redCount = anchor.redCount;
+    if (typeof anchor.aimGuide === 'boolean') {
+      state.aimGuide = anchor.aimGuide;
+      syncSelectorButtons('#aimguide-selector .seg-btn', 'guide', state.aimGuide ? 'on' : 'off');
+    }
     if (anchor.sizeKey && anchor.sizeKey !== state.sizeKey) applySize(anchor.sizeKey);
     if (anchor.themeKey && anchor.themeKey !== state.themeKey) applyTheme(anchor.themeKey);
     if (!state.guestAnchorSynced) {
@@ -905,11 +921,31 @@ document.querySelectorAll('#red-selector .seg-btn').forEach((btn) => {
   });
 });
 
+document.querySelectorAll('#aimguide-selector .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.aimGuide = btn.dataset.guide === 'on';
+    syncSelectorButtons('#aimguide-selector .seg-btn', 'guide', btn.dataset.guide);
+    if (state.mode === 'online' && net.role === 'host' && net.connected) {
+      net.send('ROOM_CONFIG', {
+        sizeKey: state.sizeKey,
+        themeKey: state.themeKey,
+        redCount: state.redCount,
+        aimGuide: state.aimGuide,
+      });
+    }
+  });
+});
+
 document.querySelectorAll('#style-selector .style-card, #cal-style-selector .mini-pill').forEach((btn) => {
   btn.addEventListener('click', () => {
     applyTheme(btn.dataset.theme);
     if (state.mode === 'online' && net.role === 'host' && net.connected) {
-      net.send('ROOM_CONFIG', { sizeKey: state.sizeKey, themeKey: state.themeKey, redCount: state.redCount });
+      net.send('ROOM_CONFIG', {
+        sizeKey: state.sizeKey,
+        themeKey: state.themeKey,
+        redCount: state.redCount,
+        aimGuide: state.aimGuide,
+      });
     }
   });
 });
@@ -922,7 +958,12 @@ document.querySelectorAll('#size-selector .seg-btn, #cal-size-selector .mini-pil
     }
     applySize(btn.dataset.size);
     if (state.mode === 'online' && net.role === 'host' && net.connected) {
-      net.send('ROOM_CONFIG', { sizeKey: state.sizeKey, themeKey: state.themeKey, redCount: state.redCount });
+      net.send('ROOM_CONFIG', {
+        sizeKey: state.sizeKey,
+        themeKey: state.themeKey,
+        redCount: state.redCount,
+        aimGuide: state.aimGuide,
+      });
     }
   });
 });
@@ -1213,6 +1254,7 @@ $('btn-lock-play').addEventListener('click', async () => {
       sizeKey: state.sizeKey,
       themeKey: state.themeKey,
       redCount: state.redCount,
+      aimGuide: state.aimGuide,
     });
   }
   initNewFrame();
@@ -1283,7 +1325,7 @@ scene3D.renderer.setAnimationLoop((timestamp, frame) => {
 
   if (state.isMoving) {
     shotElapsed += dt;
-    const stillMoving = shotElapsed < 16 && physics.step(state.balls, dt);
+    const stillMoving = shotElapsed < 22 && physics.step(state.balls, dt);
     if (!stillMoving) {
       for (const b of state.balls) { b.vx = 0; b.vz = 0; b.wx = 0; b.wy = 0; b.wz = 0; }
       scene3D.syncBalls(state.balls, dt);
@@ -1302,7 +1344,7 @@ scene3D.renderer.setAnimationLoop((timestamp, frame) => {
     !state.isMoving &&
     !rules.frameOver &&
     (state.isAiming || (state.mode === 'online' && !isLocalPlayersTurn()));
-  const guideData = showCue ? physics.computeAimGuide(state.balls, state.aimAngle) : null;
+  const guideData = showCue && state.aimGuide ? physics.computeAimGuide(state.balls, state.aimAngle) : null;
   scene3D.updateAimAndCue(state.balls, state.aimAngle, state.power, guideData, showCue, state.spinX, state.spinY);
 
   scene3D.updateCamera(state.balls, state.aimAngle, dt);

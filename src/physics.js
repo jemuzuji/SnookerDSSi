@@ -13,15 +13,16 @@ import { sound } from './audio.js';
 const SUBSTEPS = 12;
 const GRAVITY = 9.81;
 
-const MU_SLIDE = 0.22;
-const MU_ROLL = 0.022;
-const MU_SPIN_DECAY = 0.45;
+// Tournament Strachan worsted baize & Aramith phenolic ball tuning
+const MU_SLIDE = 0.19;
+const MU_ROLL = 0.0115;
+const MU_SPIN_DECAY = 0.42;
 const MU_BALL_BALL = 0.055;
-const RESTITUTION_BALL = 0.945;
-const RESTITUTION_CUSHION = 0.78;
-const STOP_SPEED = 0.018;
-const STOP_OMEGA = 0.5;
-const MAX_SHOT_SPEED = 5.6;
+const RESTITUTION_BALL = 0.96;
+const RESTITUTION_CUSHION = 0.83;
+const STOP_SPEED = 0.01;
+const STOP_OMEGA = 0.35;
+const MAX_SHOT_SPEED = 5.8;
 
 export class SnookerPhysics {
   constructor(sizeKey = '12ft') {
@@ -41,23 +42,24 @@ export class SnookerPhysics {
    */
   _buildPocketJawBumpers() {
     const { halfL, halfW, spec } = this.geom;
-    const jawR = 0.018;
-    const mouth = spec.pocketRadius * 1.18;
+    // Rounded snooker jaw knuckles sitting tight at the pocket entrance
+    const jawR = 0.021;
+    const mouth = spec.pocketRadius * 1.02;
     const bumpers = [];
 
-    // 4 Corner pockets (2 knuckles each)
+    // 4 Corner pockets (2 rounded knuckles each)
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        bumpers.push({ x: sx * (halfW - mouth), z: sz * (halfL + jawR * 0.55), r: jawR });
-        bumpers.push({ x: sx * (halfW + jawR * 0.55), z: sz * (halfL - mouth), r: jawR });
+        bumpers.push({ x: sx * (halfW - mouth), z: sz * (halfL + jawR * 0.32), r: jawR });
+        bumpers.push({ x: sx * (halfW + jawR * 0.32), z: sz * (halfL - mouth), r: jawR });
       }
     }
 
-    // 2 Middle pockets (2 knuckles each)
-    const midMouth = spec.pocketRadius * 1.12;
+    // 2 Middle pockets (tighter knuckles — require clean cut angle like real snooker)
+    const midMouth = spec.pocketRadius * 0.96;
     for (const sx of [-1, 1]) {
-      bumpers.push({ x: sx * (halfW + jawR * 0.55), z: -midMouth, r: jawR });
-      bumpers.push({ x: sx * (halfW + jawR * 0.55), z: midMouth, r: jawR });
+      bumpers.push({ x: sx * (halfW + jawR * 0.28), z: -midMouth, r: jawR });
+      bumpers.push({ x: sx * (halfW + jawR * 0.28), z: midMouth, r: jawR });
     }
 
     return bumpers;
@@ -110,14 +112,14 @@ export class SnookerPhysics {
 
   _isInPocketMouthX(z) {
     const { halfL, spec } = this.geom;
-    const cornerMouth = spec.pocketRadius * 1.12;
-    const midMouth = spec.pocketRadius * 1.05;
+    const cornerMouth = spec.pocketRadius * 1.02;
+    const midMouth = spec.pocketRadius * 0.96;
     return Math.abs(z) > halfL - cornerMouth || Math.abs(z) < midMouth;
   }
 
   _isInPocketMouthZ(x) {
     const { halfW, spec } = this.geom;
-    const cornerMouth = spec.pocketRadius * 1.12;
+    const cornerMouth = spec.pocketRadius * 1.02;
     return Math.abs(x) > halfW - cornerMouth;
   }
 
@@ -165,7 +167,7 @@ export class SnookerPhysics {
             b.vz += (b.vx / speed) * swerve;
           }
         } else if (speed > STOP_SPEED) {
-          const aRoll = (MU_ROLL * GRAVITY + speed * 0.06) * subDt;
+          const aRoll = (MU_ROLL * GRAVITY + speed * 0.018) * subDt;
           if (speed <= aRoll) {
             b.vx = 0;
             b.vz = 0;
@@ -196,24 +198,26 @@ export class SnookerPhysics {
         b.z += b.vz * subDt;
       }
 
-      // 2. Pocket Lip Gravity & Capture
+      // 2. Realistic Snooker Pocket Drop-off (no artificial magnetic suction!)
       for (const b of balls) {
         if (b.potted) continue;
         for (const p of pockets) {
           const dx = p.x - b.x;
           const dz = p.z - b.z;
           const dist = Math.hypot(dx, dz);
-
-          // Only pull when ball is moving or clearly past the lip (prevents jaw-bumper oscillation)
           const bSpeed = Math.hypot(b.vx, b.vz);
-          if (dist < p.r * 1.18 && dist > 1e-4 && (bSpeed > 0.025 || dist < p.r * 1.04)) {
-            const pullFactor = 1 - dist / (p.r * 1.18);
-            const pullAccel = 4.2 * pullFactor * subDt;
+
+          // Subtle gravity roll-in ONLY when ball center genuinely overhangs the slate fall-off
+          if (dist < p.r * 0.92 && dist > 1e-4) {
+            const pullFactor = 1 - dist / (p.r * 0.92);
+            const pullAccel = 2.4 * pullFactor * subDt;
             b.vx += (dx / dist) * pullAccel;
             b.vz += (dz / dist) * pullAccel;
           }
 
-          if (dist < p.r * 1.0) {
+          // Fast shots require a cleaner center line; slow shots can creep over the fall-off lip
+          const dropRadius = bSpeed > 2.2 ? p.r * 0.72 : p.r * 0.78;
+          if (dist < dropRadius) {
             b.potted = true;
             b.vx = 0;
             b.vz = 0;
@@ -293,13 +297,13 @@ export class SnookerPhysics {
           }
         }
 
-        // Strict safety clamp: if a fast ball reaches the back of a pocket throat, drop it in!
+        // Strict safety clamp: drop only if ball penetrated deep into the pocket well
         if (Math.abs(b.x) > hardMaxX || Math.abs(b.z) > hardMaxZ) {
           const nearestPocket = pockets.reduce((best, p) => {
             const d = Math.hypot(b.x - p.x, b.z - p.z);
             return !best || d < best.d ? { p, d } : best;
           }, null);
-          if (nearestPocket && nearestPocket.d < spec.pocketRadius * 1.9) {
+          if (nearestPocket && nearestPocket.d < spec.pocketRadius * 1.15) {
             b.potted = true;
             b.vx = 0;
             b.vz = 0;

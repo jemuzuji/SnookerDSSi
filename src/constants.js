@@ -15,7 +15,7 @@ export const TABLE_SIZES = {
     outerWidth: 1.22,
     height: 0.85,
     legs: 6,
-    pocketRadius: 0.054,
+    pocketRadius: 0.047,
   },
   '10ft': {
     id: '10ft',
@@ -30,7 +30,7 @@ export const TABLE_SIZES = {
     outerWidth: 1.52,
     height: 0.85,
     legs: 6,
-    pocketRadius: 0.056,
+    pocketRadius: 0.048,
   },
   '12ft': {
     id: '12ft',
@@ -45,7 +45,7 @@ export const TABLE_SIZES = {
     outerWidth: 1.83,
     height: 0.86,
     legs: 8,
-    pocketRadius: 0.058,
+    pocketRadius: 0.049,
   },
 };
 
@@ -137,8 +137,8 @@ export function getTableGeometry(sizeKey = '12ft') {
   const pockets = [
     { id: 'tl', x: -halfW, z: -halfL, r: spec.pocketRadius },
     { id: 'tr', x: halfW, z: -halfL, r: spec.pocketRadius },
-    { id: 'ml', x: -halfW - 0.008, z: 0, r: spec.pocketRadius * 0.96 },
-    { id: 'mr', x: halfW + 0.008, z: 0, r: spec.pocketRadius * 0.96 },
+    { id: 'ml', x: -halfW - 0.012, z: 0, r: spec.pocketRadius * 0.94 },
+    { id: 'mr', x: halfW + 0.012, z: 0, r: spec.pocketRadius * 0.94 },
     { id: 'bl', x: -halfW, z: halfL, r: spec.pocketRadius },
     { id: 'br', x: halfW, z: halfL, r: spec.pocketRadius },
   ];
