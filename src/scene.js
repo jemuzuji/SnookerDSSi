@@ -1188,21 +1188,26 @@ export class SnookerScene {
     if (headingDeg !== null && !Number.isNaN(headingDeg)) {
       this.deviceOrient.headingDeg = headingDeg;
     }
-    if (this.pendingYawCalibration && this.deviceOrient.hasGyro) {
+    if (this._pendingVisualResult && this.deviceOrient.hasGyro) {
+      const pending = this._pendingVisualResult;
+      this._pendingVisualResult = null;
       this.pendingYawCalibration = false;
-      this._calibrateYawOffset();
+      this.applyVisualAnchorResult(pending, false);
+    } else if (this.pendingYawCalibration && this.deviceOrient.hasGyro) {
+      this.pendingYawCalibration = false;
+      this._calibrateYawOffset(Boolean(this._pendingUseCompassDelta));
       this.resetWalkPosition();
     }
   }
 
-  _calibrateYawOffset() {
+  _calibrateYawOffset(useCompassDelta = false) {
     if (!this.deviceOrient.hasGyro) return;
     this.deviceOrient.yawOffsetRad = 0;
     const rawFwd = this._getHorizontalForwardXZ();
     const rawYaw = Math.atan2(-rawFwd.x, -rawFwd.z);
 
     let desiredYaw = 0;
-    if (this.deviceOrient.headingDeg !== null && typeof this.sharedAnchor.headingDeg === 'number') {
+    if (useCompassDelta && this.deviceOrient.headingDeg !== null && typeof this.sharedAnchor.headingDeg === 'number') {
       const deltaDeg = ((this.deviceOrient.headingDeg - this.sharedAnchor.headingDeg + 540) % 360) - 180;
       desiredYaw = -THREE.MathUtils.degToRad(deltaDeg);
     }
@@ -1275,9 +1280,10 @@ export class SnookerScene {
    * Locks the 3D table in real-world space so it NEVER follows the phone.
    * Aligns both Host and Guest to the exact same compass heading when in 2-device mode.
    */
-  applySharedAnchor(anchor) {
+  applySharedAnchor(anchor, useCompassDelta = false) {
     this.sharedAnchor = { ...this.sharedAnchor, ...anchor, locked: true };
     this.worldLocked = true;
+    this._pendingUseCompassDelta = useCompassDelta;
     this.tablePose.rotY = this.sharedAnchor.rotY || 0;
     this.tablePose.x = 0;
     this.tablePose.y = 0;
@@ -1286,7 +1292,7 @@ export class SnookerScene {
 
     if (this.deviceOrient.hasGyro) {
       this.pendingYawCalibration = false;
-      this._calibrateYawOffset();
+      this._calibrateYawOffset(useCompassDelta);
       this.resetWalkPosition();
     } else {
       // Wait for first iOS Safari deviceorientation event after permission grant
@@ -1576,7 +1582,7 @@ export class SnookerScene {
    * Applies the 6DoF relative pose computed by the AR Visual Anchor Server
    * so Guest's table sits at the exact same physical room spot & heading as Host.
    */
-  applyVisualAnchorResult(result) {
+  applyVisualAnchorResult(result, smooth = false) {
     if (!result || !result.matched) return;
     const hostAnchor = result.host_anchor || {};
     const deltaYaw = Number(result.delta_yaw_rad) || 0;
@@ -1591,6 +1597,9 @@ export class SnookerScene {
     };
     this.worldLocked = true;
 
+    const tx = Number(relT[0]) || 0;
+    const tz = Number(relT[2]) || 0;
+
     if (this.webXRSession) {
       const xrCam = this.renderer.xr.getCamera();
       const camPos = new THREE.Vector3();
@@ -1602,9 +1611,6 @@ export class SnookerScene {
       fwd.normalize();
 
       const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
-      const tx = Number(relT[0]) || 0;
-      const tz = Number(relT[2]) || 0;
-
       this.tablePose.x = camPos.x + fwd.x * (baseDist - tz) - right.x * tx;
       this.tablePose.y = this.xrHasHit ? this.xrLastHitPos.y : 0;
       this.tablePose.z = camPos.z + fwd.z * (baseDist - tz) - right.z * tx;
@@ -1623,22 +1629,45 @@ export class SnookerScene {
     this.tablePose.rotY = Number(hostAnchor.rotY) || 0;
     this.applyTablePose();
 
-    if (this.deviceOrient.hasGyro) {
-      this.deviceOrient.yawOffsetRad = 0;
-      const rawFwd = this._getHorizontalForwardXZ();
-      const rawYaw = Math.atan2(-rawFwd.x, -rawFwd.z);
-      this.deviceOrient.yawOffsetRad = -deltaYaw - rawYaw;
+    if (!this.deviceOrient.hasGyro) {
+      // Defer visual lock until first iOS Safari gyro packet arrives
+      this._pendingVisualResult = result;
+      return;
+    }
 
-      const fwd = this._getHorizontalForwardXZ();
-      const rightX = -fwd.z;
-      const rightZ = fwd.x;
-      const tx = Number(relT[0]) || 0;
-      const tz = Number(relT[2]) || 0;
+    const prevYawOffset = this.deviceOrient.yawOffsetRad;
+    this.deviceOrient.yawOffsetRad = 0;
+    const rawFwd = this._getHorizontalForwardXZ();
+    const rawYaw = Math.atan2(-rawFwd.x, -rawFwd.z);
+    const targetYawOffset = deltaYaw - rawYaw;
 
-      this.playerWalkPos.x = -fwd.x * (baseDist - tz) + rightX * tx;
+    // Camera position in Host/Table world frame (Host anchored at x=0, z=+baseDist looking -Z)
+    let targetX = Math.max(-4.5, Math.min(4.5, tx));
+    let targetZ = Math.max(-4.5, Math.min(4.5, baseDist - tz));
+
+    // Keep camera outside solid table footprint
+    const spec = TABLE_SIZES[this.sizeKey] || TABLE_SIZES['12ft'];
+    const minHalfX = spec.outerWidth / 2 + 0.32;
+    const minHalfZ = spec.outerLength / 2 + 0.32;
+    if (Math.abs(targetX) < minHalfX && Math.abs(targetZ) < minHalfZ) {
+      const pushX = minHalfX - Math.abs(targetX);
+      const pushZ = minHalfZ - Math.abs(targetZ);
+      if (pushX < pushZ) targetX = Math.sign(targetX || 1) * minHalfX;
+      else targetZ = Math.sign(targetZ || 1) * minHalfZ;
+    }
+
+    if (smooth) {
+      // Smooth shortest-angle drift correction & gentle position update (zero jitter!)
+      let dYaw = ((targetYawOffset - prevYawOffset + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+      this.deviceOrient.yawOffsetRad = prevYawOffset + dYaw * 0.35;
+      this.playerWalkPos.x += (targetX - this.playerWalkPos.x) * 0.35;
+      this.playerWalkPos.z += (targetZ - this.playerWalkPos.z) * 0.35;
+    } else {
+      this.deviceOrient.yawOffsetRad = targetYawOffset;
+      this.playerWalkPos.x = targetX;
       this.playerWalkPos.y = 1.52;
-      this.playerWalkPos.z = -fwd.z * (baseDist - tz) + rightZ * tx;
-      this._camPosSmooth.set(this.playerWalkPos.x, this.playerWalkPos.y, this.playerWalkPos.z);
+      this.playerWalkPos.z = targetZ;
+      this._camPosSmooth.set(targetX, 1.52, targetZ);
     }
   }
 

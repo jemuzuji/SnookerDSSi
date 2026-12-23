@@ -255,19 +255,21 @@ def localize_guest(req: LocalizeRequest) -> Dict[str, Any]:
             "message": f"ความแม่นยำยังไม่พอ ({inlier_count} inliers) ลองส่องพื้นที่เดียวกับหัวห้องให้ชัดขึ้นแล้วกดซิงก์ใหม่",
         }
 
-    # Horizontal yaw difference between Host and Guest cameras (radians)
-    delta_yaw_rad = _rotation_matrix_to_yaw(R)
+    # Exact Guest/Live camera yaw & position expressed in Host's camera coordinate frame:
+    # OpenCV pose: x_cur = R * x_host + t  =>  camera center in Host frame is C = -R^T * t
+    # Host forward (+Z_cv) maps to Three.js (-Z_world); Host right (+X_cv) maps to Three.js (+X_world)
+    delta_yaw_rad = float(math.atan2(-R[2, 0], R[2, 2]))
 
     # Estimate metric scale from host table distance (meters)
     host_dist = float(anchor["table_pose"].get("distance", 2.3))
-    # Approximate baseline scale (clamped to realistic room standing separation 0.2m - 2.5m)
     pixel_shift = float(np.median(np.linalg.norm(pts_guest - pts_host, axis=1)))
     norm_shift = pixel_shift / float(max(w_g, h_g))
-    est_baseline = min(2.2, max(0.0, norm_shift * host_dist * 1.4))
+    est_baseline = min(2.4, max(0.0, norm_shift * host_dist * 1.35))
 
-    tx = float(t[0, 0]) * est_baseline
+    cam_in_host = -(R.T @ t).reshape(3)
+    tx = float(cam_in_host[0]) * est_baseline
     ty = 0.0  # Keep snooker table locked flat on the floor plane
-    tz = float(t[2, 0]) * est_baseline
+    tz = float(cam_in_host[2]) * est_baseline
 
     confidence = min(0.99, round(inlier_count / max(24.0, float(len(good_matches))), 2))
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)

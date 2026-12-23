@@ -430,33 +430,10 @@ function getTrueScreenAngle() {
 }
 
 function handleDeviceMotionEvent(e) {
+  // Track gravity vector for iPad Landscape orientation fallback.
+  // Disabled false accelerometer step-teleporting so the table stays dead-locked in space.
   if (e.accelerationIncludingGravity && typeof e.accelerationIncludingGravity.x === 'number') {
     gravityX = gravityX * 0.7 + e.accelerationIncludingGravity.x * 0.3;
-  }
-
-  if (state.screen !== 'game' || scene3D.cameraMode !== 'world-lock' || scene3D.webXRSession) return;
-  const now = performance.now();
-  if (now - lastStepTime < 380) return;
-
-  let stepDetected = false;
-  if (e.acceleration && e.acceleration.x !== null) {
-    const linMag = Math.hypot(e.acceleration.x || 0, e.acceleration.y || 0, e.acceleration.z || 0);
-    if (linMag > 1.75 && linMag < 12.0) {
-      stepDetected = true;
-    }
-  } else if (e.accelerationIncludingGravity && e.accelerationIncludingGravity.x !== null) {
-    const g = e.accelerationIncludingGravity;
-    const mag = Math.hypot(g.x || 0, g.y || 0, g.z || 0);
-    const delta = Math.abs(mag - prevAccelMag);
-    prevAccelMag = prevAccelMag * 0.8 + mag * 0.2;
-    if (delta > 2.0 && delta < 12.0) {
-      stepDetected = true;
-    }
-  }
-
-  if (stepDetected) {
-    lastStepTime = now;
-    scene3D.recordPhysicalStep(0.55);
   }
 }
 
@@ -552,10 +529,13 @@ async function syncAnchorAsGuest() {
   }
   await ensureOrientationPermission();
   // Keep Host's exact headingDeg, rotY, and distance so BOTH tables sit at the identical real-world orientation & spot
-  scene3D.applySharedAnchor({
-    ...scene3D.sharedAnchor,
-    distance: parseFloat($('cal-dist-slider').value) || scene3D.sharedAnchor.distance,
-  });
+  scene3D.applySharedAnchor(
+    {
+      ...scene3D.sharedAnchor,
+      distance: parseFloat($('cal-dist-slider').value) || scene3D.sharedAnchor.distance,
+    },
+    true
+  );
   state.guestAnchorSynced = true;
 
   if (net.connected) {
@@ -1014,6 +994,8 @@ $('btn-test-server')?.addEventListener('click', async () => {
 });
 
 $('btn-cloud-anchor')?.addEventListener('click', async () => {
+  // MUST request iOS/iPadOS Motion permission FIRST inside synchronous user tap gesture!
+  await ensureOrientationPermission();
   if (!state.arServerUrl) {
     showToast('ยังไม่ได้ใส่ลิงก์ AR Server ในหน้าตั้งค่า');
     return;
@@ -1035,7 +1017,6 @@ $('btn-cloud-anchor')?.addEventListener('click', async () => {
 
   const btn = $('btn-cloud-anchor');
   btn.disabled = true;
-  await ensureOrientationPermission();
   const camPose = scene3D.getCameraWorldPose();
 
   try {
@@ -1228,7 +1209,8 @@ $('btn-show-qr').addEventListener('click', openQRModal);
 $('btn-qr-close').addEventListener('click', () => $('modal-qr').classList.add('hidden'));
 
 $('btn-lock-play').addEventListener('click', async () => {
-  await ensureOrientationPermission();
+  const permOk = await ensureOrientationPermission();
+  const distance = parseFloat($('cal-dist-slider').value) || 2.3;
 
   if (scene3D.webXRSession) {
     scene3D.lockWebXRTable();
@@ -1237,14 +1219,46 @@ $('btn-lock-play').addEventListener('click', async () => {
     }
   } else if (!scene3D.sharedAnchor.locked) {
     const headingDeg = state.compassHeading ?? 0;
-    const distance = parseFloat($('cal-dist-slider').value) || 2.3;
-    scene3D.applySharedAnchor({
-      headingDeg,
-      rotY: scene3D.tablePose.rotY,
-      distance,
-    });
+    scene3D.applySharedAnchor(
+      {
+        headingDeg,
+        rotY: scene3D.tablePose.rotY,
+        distance,
+      },
+      false
+    );
     if (state.mode === 'online' && net.role === 'host') {
       state.hostAnchorLocked = true;
+    }
+  }
+
+  // Auto-register visual anchor on connected AR Server (works in Solo, Bot, Pass & 2-Device!)
+  if (state.arServerUrl && scene3D.arActive && !scene3D.webXRSession && !state.cloudAnchorRegistered) {
+    const isGuest = state.mode === 'online' && net.role === 'guest';
+    if (!isGuest) {
+      const frameB64 = captureCameraFrame(videoEl, 640);
+      if (frameB64) {
+        const camPose = scene3D.getCameraWorldPose();
+        const roomKey = (state.mode === 'online' && net.roomCode) ? net.roomCode : 'SOLO';
+        registerHostVisualAnchor(state.arServerUrl, {
+          room_code: roomKey,
+          image_b64: frameB64,
+          fov_deg: camPose.fov_deg,
+          table_pose: {
+            ...scene3D.sharedAnchor,
+            distance,
+            sizeKey: state.sizeKey,
+            themeKey: state.themeKey,
+            redCount: state.redCount,
+          },
+          camera_pose: camPose,
+        }).then((res) => {
+          if (res && res.ok) {
+            state.cloudAnchorRegistered = true;
+            showToast(`☁️ ล็อกภาพห้อง AR Server อัตโนมัติแล้ว (${res.keypoints_count} จุด)`, 2400);
+          }
+        }).catch(() => {});
+      }
     }
   }
 
@@ -1259,6 +1273,9 @@ $('btn-lock-play').addEventListener('click', async () => {
   }
   initNewFrame();
   setScreen('game');
+  if (!permOk) {
+    showToast('⚠️ กรุณาอนุญาตสิทธิ์ Motion & Orientation ใน Safari เพื่อให้โต๊ะล็อกนิ่งกับพื้น', 4000);
+  }
 });
 
 $('btn-strike').addEventListener('click', () => {
@@ -1269,8 +1286,6 @@ $('btn-strike').addEventListener('click', () => {
 $('btn-hud-menu').addEventListener('click', () => setScreen('setup'));
 $('btn-hud-cal').addEventListener('click', () => setScreen('calibration'));
 
-
-
 $('btn-enter-aim').addEventListener('click', () => {
   if (!isLocalPlayersTurn()) return;
   setAimingMode(true);
@@ -1280,9 +1295,36 @@ $('btn-exit-aim').addEventListener('click', () => {
   setAimingMode(false);
 });
 
-$('btn-reset-walk').addEventListener('click', () => {
+$('btn-reset-walk').addEventListener('click', async () => {
+  await ensureOrientationPermission();
+  if (state.arServerUrl && state.cloudAnchorRegistered && scene3D.arActive && !scene3D.webXRSession) {
+    const frameB64 = captureCameraFrame(videoEl, 520);
+    if (frameB64) {
+      try {
+        const camPose = scene3D.getCameraWorldPose();
+        const roomKey = (state.mode === 'online' && net.roomCode) ? net.roomCode : 'SOLO';
+        const res = await localizeGuestVisualAnchor(state.arServerUrl, {
+          room_code: roomKey,
+          image_b64: frameB64,
+          fov_deg: camPose.fov_deg,
+          camera_pose: camPose,
+        });
+        if (res && res.ok && res.matched) {
+          scene3D.applyVisualAnchorResult(res, false);
+          showToast(`🔒 รีล็อกตำแหน่งจาก AR Server แล้ว (${res.inliers} จุด)`, 2200);
+          return;
+        }
+      } catch {
+        // Fall back to gyro snap below
+      }
+    }
+  }
   scene3D.resetWalkPosition();
-  showToast('🔄 รีเซ็ตจุดยืนให้ตรงกับโต๊ะด้านหน้าแล้ว');
+  if (!scene3D.deviceOrient.hasGyro) {
+    showToast('⚠️ ยังไม่ได้รับค่าเซนเซอร์ไจโร — เปิดผ่าน HTTPS และอนุญาต Motion ใน Safari', 3600);
+  } else {
+    showToast('🔄 รีเซ็ตจุดยืนให้ตรงกับโต๊ะด้านหน้าแล้ว');
+  }
 });
 
 let isMuted = false;
@@ -1305,6 +1347,44 @@ $('btn-back-lobby').addEventListener('click', () => {
 });
 
 // =========================================================
+// Continuous Live Visual Relocalization (Windows AR Server)
+// =========================================================
+let visualTrackInFlight = false;
+let lastVisualTrackTime = 0;
+
+function runLiveVisualTrackingTick(now) {
+  if (visualTrackInFlight || now - lastVisualTrackTime < 750) return;
+  if (state.screen !== 'game' || scene3D.cameraMode !== 'world-lock') return;
+  if (!scene3D.arActive || scene3D.webXRSession) return;
+  if (!state.arServerUrl || !state.cloudAnchorRegistered) return;
+  if (!scene3D.deviceOrient.hasGyro) return;
+
+  const frameB64 = captureCameraFrame(videoEl, 480);
+  if (!frameB64) return;
+
+  visualTrackInFlight = true;
+  lastVisualTrackTime = now;
+  const camPose = scene3D.getCameraWorldPose();
+  const roomKey = (state.mode === 'online' && net.roomCode) ? net.roomCode : 'SOLO';
+
+  localizeGuestVisualAnchor(state.arServerUrl, {
+    room_code: roomKey,
+    image_b64: frameB64,
+    fov_deg: camPose.fov_deg,
+    camera_pose: camPose,
+  })
+    .then((res) => {
+      if (res && res.ok && res.matched && res.inliers >= 16 && res.confidence >= 0.35) {
+        scene3D.applyVisualAnchorResult(res, true);
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      visualTrackInFlight = false;
+    });
+}
+
+// =========================================================
 // Main Render & Physics Loop
 // =========================================================
 let lastTime = performance.now();
@@ -1314,6 +1394,8 @@ scene3D.renderer.setAnimationLoop((timestamp, frame) => {
   const now = performance.now();
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
+
+  runLiveVisualTrackingTick(now);
 
   if (frame) {
     scene3D.updateWebXR(frame);
