@@ -108,7 +108,10 @@ export class SnookerScene {
 
     window.addEventListener('resize', () => this.onResize());
     window.addEventListener('orientationchange', () => {
-      setTimeout(() => this.onResize(), 160);
+      setTimeout(() => {
+        this.onResize();
+        this.refreshCameraOrientation();
+      }, 220);
     });
   }
 
@@ -752,12 +755,15 @@ export class SnookerScene {
 
   async startCameraPassthrough() {
     if (this.mediaStream) return true;
+    const isLandscape = window.innerWidth >= window.innerHeight;
+    const targetAspect = window.innerWidth / Math.max(1, window.innerHeight);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: isLandscape ? 1280 : 720 },
+          height: { ideal: isLandscape ? 720 : 1280 },
+          aspectRatio: { ideal: targetAspect },
         },
         audio: false,
       });
@@ -773,6 +779,23 @@ export class SnookerScene {
       console.warn('Camera passthrough unavailable:', err);
       return false;
     }
+  }
+
+  /**
+   * Ensures iPad/tablet rear camera switches cleanly between Portrait and Landscape
+   * instead of staying stuck in portrait dimensions after rotating the device.
+   */
+  async refreshCameraOrientation() {
+    if (!this.arActive || !this.mediaStream || this.webXRSession) return;
+    const screenLandscape = window.innerWidth > window.innerHeight;
+    const vw = this.videoEl.videoWidth || 0;
+    const vh = this.videoEl.videoHeight || 0;
+    if (vw > 0 && vh > 0) {
+      const videoLandscape = vw > vh;
+      if (videoLandscape === screenLandscape) return;
+    }
+    this.stopCameraPassthrough();
+    await this.startCameraPassthrough();
   }
 
   stopCameraPassthrough() {

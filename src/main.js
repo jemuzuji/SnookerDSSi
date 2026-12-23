@@ -401,11 +401,34 @@ async function ensureOrientationPermission() {
   return ok;
 }
 
-// Markerless Physical Walk-Around Step Detector (Accelerometer Peak Detection)
+// Markerless Physical Walk-Around Step Detector + iPad Landscape Gravity Detector
 let lastStepTime = 0;
 let prevAccelMag = 9.81;
+let gravityX = 0;
+
+function getTrueScreenAngle() {
+  // On iOS/iPadOS Safari, window.orientation gives the exact signed IMU angle (0, 90, -90, 180)
+  let angle = 0;
+  if (typeof window.orientation === 'number') {
+    angle = window.orientation;
+  } else if (typeof window.screen?.orientation?.angle === 'number') {
+    angle = window.screen.orientation.angle;
+  }
+  // Normalize 270 -> -90 for consistent quaternion rotation
+  if (angle === 270) angle = -90;
+
+  // iPadOS Safari fallback: if viewport is landscape but OS reports 0, infer +/-90 from gravity
+  if (window.innerWidth > window.innerHeight && angle === 0) {
+    angle = gravityX > 0 ? -90 : 90;
+  }
+  return angle;
+}
 
 function handleDeviceMotionEvent(e) {
+  if (e.accelerationIncludingGravity && typeof e.accelerationIncludingGravity.x === 'number') {
+    gravityX = gravityX * 0.7 + e.accelerationIncludingGravity.x * 0.3;
+  }
+
   if (state.screen !== 'game' || scene3D.cameraMode !== 'world-lock' || scene3D.webXRSession) return;
   const now = performance.now();
   if (now - lastStepTime < 380) return;
@@ -460,7 +483,7 @@ function handleDeviceOrientationEvent(e, isAbsolute = false) {
     if (badge) badge.textContent = `🧭 ${Math.round(heading)}°`;
   }
 
-  const screenAngle = window.screen?.orientation?.angle ?? window.orientation ?? 0;
+  const screenAngle = getTrueScreenAngle();
   scene3D.setDeviceOrientation(e.alpha, e.beta, e.gamma, heading, screenAngle);
 }
 
