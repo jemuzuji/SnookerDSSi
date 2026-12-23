@@ -18,15 +18,13 @@ const state = {
   sizeKey: '12ft',
 
   // Gameplay controls
+  isAiming: false,
   aimAngle: 0,
   fineAimBase: 0,
   aimLocked: false,
   power: 0.55,
   spinX: 0,
   spinY: 0,
-  gyroEnabled: false,
-  gyroBaseAlpha: null,
-  gyroBaseBeta: null,
 
   // Shared 2-Device AR Anchor state
   compassHeading: null,
@@ -60,6 +58,31 @@ function showToast(msg, duration = 2600) {
   toastTimer = setTimeout(() => el.classList.remove('show'), duration);
 }
 
+function setAimingMode(active) {
+  state.isAiming = active && isLocalPlayersTurn();
+  if (state.isAiming) {
+    // Start cue aim from where the player walked to
+    if (scene3D.deviceOrient.hasGyro) {
+      state.aimAngle = scene3D.getStandingAimAngle(state.balls);
+      state.fineAimBase = state.aimAngle;
+      $('fine-aim-slider').value = 0;
+    }
+    scene3D.cameraMode = 'aim';
+  } else if (state.screen === 'game') {
+    scene3D.cameraMode = 'world-lock';
+  }
+  updateAimUI();
+}
+
+function updateAimUI() {
+  const myTurn = isLocalPlayersTurn();
+  const aiming = state.isAiming && myTurn;
+  $('aim-left-controls').classList.toggle('hidden', !aiming);
+  $('aim-right-controls').classList.toggle('hidden', !aiming);
+  $('walk-bottom-bar').classList.toggle('hidden', aiming);
+  $('btn-enter-aim').classList.toggle('hidden', !myTurn || aiming);
+}
+
 function setScreen(name) {
   state.screen = name;
   ['setup', 'calibration', 'game'].forEach((s) => {
@@ -67,16 +90,17 @@ function setScreen(name) {
   });
 
   if (name === 'setup') {
+    state.isAiming = false;
     scene3D.cameraMode = 'setup';
     scene3D.setCalibrationVisible(false);
   } else if (name === 'calibration') {
+    state.isAiming = false;
     scene3D.cameraMode = 'calibration';
     scene3D.setCalibrationVisible(true);
     updateCalibrationAnchorUI();
   } else {
     scene3D.setCalibrationVisible(false);
-    // Gameplay is ALWAYS World-Locked AR (no camera view switching)
-    scene3D.cameraMode = 'world-lock';
+    setAimingMode(false);
   }
 }
 
@@ -130,6 +154,7 @@ function updateHUD() {
   $('hud-reds-left').textContent = `แดงเหลือ ${rules.getRemainingReds(state.balls)}`;
 
   $('btn-strike').disabled = !isLocalPlayersTurn();
+  updateAimUI();
 
   if (net.roomCode && state.mode === 'online') {
     const syncTag = state.hostAnchorLocked && state.guestAnchorSynced ? ' 🔒2/2' : '';
@@ -265,6 +290,8 @@ function executeShot(angle, power, spinX, spinY, fromRemote = false) {
     scene3D.cueStrikeAnim = 0;
     physics.strikeCueBall(state.balls, angle, power, spinX, spinY);
     state.isMoving = true;
+    // Return immediately to walk-around AR view after striking
+    setAimingMode(false);
     updateHUD();
   }, 110);
 }
@@ -628,7 +655,7 @@ window.addEventListener('pointermove', (e) => {
   if (state.screen === 'setup') {
     scene3D.orbitYaw -= dx * 0.0065;
     scene3D.orbitPitch = Math.max(0.18, Math.min(1.25, scene3D.orbitPitch + dy * 0.0045));
-  } else if (state.screen === 'game' && isLocalPlayersTurn() && !state.aimLocked) {
+  } else if (state.screen === 'game' && state.isAiming && isLocalPlayersTurn() && !state.aimLocked) {
     state.aimAngle += dx * 0.0045;
     state.fineAimBase = state.aimAngle;
     $('fine-aim-slider').value = 0;
@@ -932,13 +959,13 @@ $('btn-hud-cal').addEventListener('click', () => setScreen('calibration'));
 
 
 
-$('btn-aim-from-body').addEventListener('click', () => {
+$('btn-enter-aim').addEventListener('click', () => {
   if (!isLocalPlayersTurn()) return;
-  state.aimAngle = scene3D.getStandingAimAngle(state.balls);
-  state.fineAimBase = state.aimAngle;
-  $('fine-aim-slider').value = 0;
-  broadcastAimThrottled();
-  showToast('🎯 ตั้งแนวไม้คิวจากจุดที่คุณยืนแล้ว — ลากนิ้วปรับละเอียดได้เลย');
+  setAimingMode(true);
+});
+
+$('btn-exit-aim').addEventListener('click', () => {
+  setAimingMode(false);
 });
 
 $('btn-reset-walk').addEventListener('click', () => {

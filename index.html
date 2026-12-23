@@ -240,8 +240,14 @@
       <!-- Toast Message -->
       <div id="hud-toast" class="hud-toast"></div>
 
-      <!-- Left: Power Gauge + Strike -->
-      <div class="hud-left-controls">
+      <!-- Walk-Around Mode Bottom Bar (Shown when walking around table) -->
+      <div id="walk-bottom-bar" style="position:absolute;bottom:24px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;pointer-events:auto;z-index:20;">
+        <button id="btn-enter-aim" class="btn-primary hidden" style="padding:12px 24px;font-size:1rem;box-shadow:0 8px 24px rgba(0,0,0,0.45);">🎯 เล็งแทง</button>
+        <button id="btn-reset-walk" class="icon-pill" title="รีเซ็ตตำแหน่งยืนให้ตรงกับโต๊ะด้านหน้า">🔄 รีเซ็ตจุดยืน</button>
+      </div>
+
+      <!-- Left: Power Gauge + Strike (Visible ONLY in Aiming Mode) -->
+      <div id="aim-left-controls" class="hud-left-controls hidden">
         <div class="power-widget glass-card">
           <span class="widget-title">POWER</span>
           <div class="power-value" id="power-pct">55%</div>
@@ -253,12 +259,9 @@
         <button id="btn-strike" class="btn-strike">แทง (STRIKE)</button>
       </div>
 
-      <!-- Right: Walk Controls, Fine Aim, Aim Lock, Cue Ball Spin -->
-      <div class="hud-right-controls">
-        <div class="walk-quick-actions" style="display:flex;flex-direction:column;gap:6px;">
-          <button id="btn-aim-from-body" class="icon-pill" title="ตั้งแนวไม้คิวจากจุดที่คุณเดินไปยืน">🎯 เล็งจากจุดยืน</button>
-          <button id="btn-reset-walk" class="icon-pill" title="รีเซ็ตตำแหน่งยืนให้ตรงกับโต๊ะด้านหน้า">🔄 รีเซ็ตจุดยืน</button>
-        </div>
+      <!-- Right: Exit Aim, Fine Aim, Aim Lock, Cue Ball Spin (Visible ONLY in Aiming Mode) -->
+      <div id="aim-right-controls" class="hud-right-controls hidden">
+        <button id="btn-exit-aim" class="icon-pill" title="กลับไปเดินดูโต๊ะ">🚶 เดินดูโต๊ะ</button>
 
         <div class="fine-aim-widget glass-card">
           <div class="fine-header">

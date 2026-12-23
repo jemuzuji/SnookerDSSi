@@ -81,7 +81,7 @@ export class SnookerScene {
 
     const isPortrait = window.innerHeight >= window.innerWidth;
     this.camera = new THREE.PerspectiveCamera(
-      isPortrait ? 62 : 48,
+      isPortrait ? 54 : 44,
       window.innerWidth / window.innerHeight,
       0.05,
       50
@@ -156,7 +156,7 @@ export class SnookerScene {
 
   onResize() {
     const isPortrait = window.innerHeight >= window.innerWidth;
-    this.camera.fov = isPortrait ? 62 : 48;
+    this.camera.fov = isPortrait ? 54 : 44;
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
@@ -798,6 +798,24 @@ export class SnookerScene {
 
     const spec = TABLE_SIZES[this.sizeKey] || TABLE_SIZES['12ft'];
     const H = spec.height;
+
+    if (this.cameraMode === 'aim') {
+      // Focused Aiming Mode behind cue ball (only active when player taps '🎯 เล็งแทง' on their turn)
+      const cue = balls.find((b) => b.id === 'cue');
+      const cx = cue && !cue.potted ? cue.x : 0;
+      const cz = cue && !cue.potted ? cue.z : spec.playLength * 0.3;
+      const dx = Math.sin(aimAngle);
+      const dz = -Math.cos(aimAngle);
+      const backDist = 1.08;
+      const eyeHeight = H + 0.44;
+      const targetPos = new THREE.Vector3(cx - dx * backDist, eyeHeight, cz - dz * backDist);
+      const lookTarget = new THREE.Vector3(cx + dx * 1.15, H + 0.02, cz + dz * 1.15);
+      targetPos.applyMatrix4(this.tableRoot.matrixWorld);
+      lookTarget.applyMatrix4(this.tableRoot.matrixWorld);
+      this.camera.position.lerp(targetPos, Math.min(1, dt * 10));
+      this.camera.lookAt(lookTarget);
+      return;
+    }
 
     if (this.cameraMode === 'world-lock' || (this.cameraMode === 'calibration' && this.sharedAnchor.locked)) {
       if (this.deviceOrient.hasGyro) {
