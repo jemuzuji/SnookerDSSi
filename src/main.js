@@ -1312,6 +1312,16 @@ document.addEventListener(
 );
 document.addEventListener('dblclick', (e) => e.preventDefault(), { passive: false });
 
+// Prevent iOS/iPadOS long-press text selection ("Copy / Translate / Share...") during aiming
+const isEditableEl = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
+document.addEventListener('selectstart', (e) => {
+  if (!isEditableEl(e.target)) e.preventDefault();
+});
+document.addEventListener('contextmenu', (e) => {
+  if (!isEditableEl(e.target)) e.preventDefault();
+});
+canvas.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+
 // =========================================================
 // Boot
 // =========================================================

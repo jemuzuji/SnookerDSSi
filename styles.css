@@ -41,6 +41,8 @@ body.theme-neon {
   margin: 0;
   padding: 0;
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -51,6 +53,9 @@ html, body {
   overflow: hidden;
   overscroll-behavior: none;
   touch-action: manipulation;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
   -webkit-text-size-adjust: 100%;
   background: #090d16;
   color: var(--text-main);
@@ -178,7 +183,9 @@ button, input, select, .glass-card, .glass-bar, #ui-root {
   color: #fff;
   font-size: 16px;
   text-transform: uppercase;
+  -webkit-user-select: text;
   user-select: text;
+  -webkit-touch-callout: default;
 }
 .hint-text, .size-meta { font-size: 11px; color: var(--text-muted); }
 
