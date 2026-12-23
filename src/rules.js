@@ -2,6 +2,15 @@ import { BALL_RADIUS, COLOR_BALLS, getTableGeometry } from './constants.js';
 
 const COLOR_SEQUENCE = COLOR_BALLS.map((c) => c.id); // yellow -> green -> brown -> blue -> pink -> black
 
+const COLOR_THAI_NAMES = {
+  yellow: 'เหลือง',
+  green: 'เขียว',
+  brown: 'น้ำตาล',
+  blue: 'น้ำเงิน',
+  pink: 'ชมพู',
+  black: 'ดำ',
+};
+
 export class SnookerRules {
   constructor({ mode = 'bot', redCount = 15, sizeKey = '12ft', playerNames = ['Player 1', 'Bot'] } = {}) {
     this.mode = mode;
@@ -14,7 +23,7 @@ export class SnookerRules {
     this.currentPlayer = 0; // 0 or 1
     this.currentBreak = 0;
     this.targetPhase = 'red'; // 'red' | 'color' | 'clearance'
-    this.clearanceIndex = 0; // index into COLOR_SEQUENCE
+    this.clearanceIndex = 0; // 0=yellow, 1=green, 2=brown, 3=blue, 4=pink, 5=black
     this.frameNumber = 1;
     this.frameOver = false;
     this.winner = null;
@@ -26,14 +35,21 @@ export class SnookerRules {
     return balls.filter((b) => b.type === 'red' && !b.potted).length;
   }
 
-  getRequiredTargetIds(balls) {
+  /**
+   * Returns valid target ball IDs for the current phase.
+   * includePottedIds is passed during post-shot evaluation so balls potted
+   * during THIS shot are still recognized as valid targets that were on the table.
+   */
+  getRequiredTargetIds(balls, includePottedIds = []) {
+    const wasOnTable = (b) => !b.potted || includePottedIds.includes(b.id);
+
     if (this.targetPhase === 'red') {
-      return balls.filter((b) => b.type === 'red' && !b.potted).map((b) => b.id);
+      return balls.filter((b) => b.type === 'red' && wasOnTable(b)).map((b) => b.id);
     }
     if (this.targetPhase === 'color') {
-      return balls.filter((b) => b.type === 'color' && !b.potted).map((b) => b.id);
+      return balls.filter((b) => b.type === 'color' && wasOnTable(b)).map((b) => b.id);
     }
-    // clearance
+    // clearance: strictly Yellow -> Green -> Brown -> Blue -> Pink -> Black
     const nextColorId = COLOR_SEQUENCE[this.clearanceIndex];
     return nextColorId ? [nextColorId] : [];
   }
@@ -44,7 +60,8 @@ export class SnookerRules {
     if (this.targetPhase === 'color') return 'ลูกสีใดก็ได้ (2–7 แต้ม)';
     const id = COLOR_SEQUENCE[this.clearanceIndex];
     const info = COLOR_BALLS.find((c) => c.id === id);
-    return info ? `เก็บสี: ${info.name} (${info.points} แต้ม)` : 'จบเฟรม';
+    const thName = COLOR_THAI_NAMES[id] || info?.name || '';
+    return info ? `เก็บสี: ${thName} (${info.points} แต้ม)` : 'จบเฟรม';
   }
 
   /**
@@ -72,13 +89,20 @@ export class SnookerRules {
       return true;
     };
 
+    const placeAt = (x, z) => {
+      ball.x = x;
+      ball.z = z;
+      ball.vx = 0;
+      ball.vz = 0;
+      ball.wx = 0;
+      ball.wy = 0;
+      ball.wz = 0;
+      ball.potted = false;
+    };
+
     for (const pt of candidates) {
       if (pt && isFree(pt.x, pt.z)) {
-        ball.x = pt.x;
-        ball.z = pt.z;
-        ball.vx = 0;
-        ball.vz = 0;
-        ball.potted = false;
+        placeAt(pt.x, pt.z);
         return;
       }
     }
@@ -89,11 +113,7 @@ export class SnookerRules {
       z += BALL_RADIUS * 1.2;
       if (z > geom.halfL - BALL_RADIUS * 2) z = -geom.halfL + BALL_RADIUS * 3;
       if (isFree(0, z)) {
-        ball.x = 0;
-        ball.z = z;
-        ball.vx = 0;
-        ball.vz = 0;
-        ball.potted = false;
+        placeAt(0, z);
         return;
       }
     }
@@ -112,34 +132,41 @@ export class SnookerRules {
       { x: -geom.dRadius * 0.65, z: geom.baulkZ + geom.dRadius * 0.25 },
     ];
 
+    const placeCue = (x, z) => {
+      cue.x = x;
+      cue.z = z;
+      cue.vx = 0;
+      cue.vz = 0;
+      cue.wx = 0;
+      cue.wy = 0;
+      cue.wz = 0;
+      cue.potted = false;
+    };
+
     for (const pt of offsets) {
       const blocked = balls.some(
         (b) => !b.potted && b.id !== 'cue' && Math.hypot(b.x - pt.x, b.z - pt.z) < BALL_RADIUS * 2.2
       );
       if (!blocked) {
-        cue.x = pt.x;
-        cue.z = pt.z;
-        cue.vx = 0;
-        cue.vz = 0;
-        cue.potted = false;
+        placeCue(pt.x, pt.z);
         return;
       }
     }
 
-    cue.x = 0;
-    cue.z = geom.baulkZ + geom.dRadius * 0.3;
-    cue.vx = 0;
-    cue.vz = 0;
-    cue.potted = false;
+    placeCue(0, geom.baulkZ + geom.dRadius * 0.3);
   }
 
   /**
-   * Evaluates the outcome of a completed shot.
-   * shotEvents = { firstHitId: string|null, pottedIds: string[] }
+   * Evaluates the outcome of a completed shot according to official Snooker rules:
+   * 1. Must hit & pot a Red first (1 pt) -> unlocks Color shot (any color 2-7 pts).
+   * 2. After potting a Color, respot that Color and return to Red (or Clearance if no reds remain).
+   * 3. Once all Reds are gone (and the free color after last red is finished), clear Colors strictly in order:
+   *    Yellow (2) -> Green (3) -> Brown (4) -> Blue (5) -> Pink (6) -> Black (7).
    */
   evaluateShot(shotEvents, balls) {
     const { firstHitId, pottedIds } = shotEvents;
-    const requiredIds = this.getRequiredTargetIds(balls);
+    // CRITICAL: include balls potted during this shot when determining valid targets at shot start!
+    const requiredIds = this.getRequiredTargetIds(balls, pottedIds);
     const pottedBalls = pottedIds.map((id) => balls.find((b) => b.id === id)).filter(Boolean);
     const cuePotted = pottedIds.includes('cue');
     const redsLeft = this.getRemainingReds(balls);
@@ -158,9 +185,10 @@ export class SnookerRules {
       foulReason = foulReason || 'แทงไม่โดนลูกเป้าหมาย';
     } else if (!requiredIds.includes(firstHitId)) {
       const hitBall = balls.find((b) => b.id === firstHitId);
+      const hitName = hitBall?.type === 'red' ? 'ลูกแดง' : (COLOR_THAI_NAMES[hitBall?.id] || hitBall?.id || '');
       foul = true;
       foulPoints = Math.max(foulPoints, hitBall ? hitBall.points : 4);
-      foulReason = foulReason || `แทงโดนลูกผิดเป้าหมาย (${hitBall?.id || ''})`;
+      foulReason = foulReason || `แทงโดนลูกผิดเป้าหมาย (${hitName})`;
     }
 
     // Check illegally potted balls
@@ -173,7 +201,8 @@ export class SnookerRules {
         foulReason = foulReason || 'แทงลูกสีลงในรอบลูกแดง';
       }
     } else if (this.targetPhase === 'color') {
-      const wrongPotted = nonCuePotted.filter((b) => b.type !== 'color');
+      // Must pot only the nominated color ball (the color hit first)
+      const wrongPotted = nonCuePotted.filter((b) => b.type !== 'color' || b.id !== firstHitId);
       if (wrongPotted.length > 0 || nonCuePotted.length > 1) {
         foul = true;
         foulPoints = Math.max(foulPoints, ...nonCuePotted.map((b) => b.points));
@@ -185,14 +214,15 @@ export class SnookerRules {
       if (wrongPotted.length > 0) {
         foul = true;
         foulPoints = Math.max(foulPoints, ...wrongPotted.map((b) => b.points));
-        foulReason = foulReason || 'ลงลูกสีผิดลำดับ';
+        foulReason = foulReason || `ลงลูกสีผิดลำดับ (ต้องเก็บลูก${COLOR_THAI_NAMES[reqId] || reqId})`;
       }
     }
 
     // Respot any potted color balls if foul OR if not in clearance phase
+    // (Colors potted during red/color phases ALWAYS respot, including the color after the last red!)
     for (const b of nonCuePotted) {
       if (b.type === 'color') {
-        const shouldRespot = foul || this.targetPhase !== 'clearance' || redsLeft > 0;
+        const shouldRespot = foul || this.targetPhase !== 'clearance';
         if (shouldRespot) {
           this.respotColorBall(b, balls);
         }
@@ -227,23 +257,26 @@ export class SnookerRules {
 
       if (this.targetPhase === 'red') {
         this.targetPhase = 'color';
-        this.lastMessage = `ลงแดง +${pts}! เบรค ${this.currentBreak} — เลือกแทงลูกสี`;
+        this.lastMessage = `ลงแดง +${pts}! เบรค ${this.currentBreak} — เลือกแทงลูกสีได้เลย`;
       } else if (this.targetPhase === 'color') {
+        const colorName = COLOR_THAI_NAMES[nonCuePotted[0]?.id] || 'สี';
         if (this.getRemainingReds(balls) > 0) {
           this.targetPhase = 'red';
-          this.lastMessage = `ลงสี +${pts}! เบรค ${this.currentBreak} — แทงลูกแดงต่อ`;
+          this.lastMessage = `ลง${colorName} +${pts}! เบรค ${this.currentBreak} — แทงลูกแดงต่อ`;
         } else {
           this.targetPhase = 'clearance';
           this.clearanceIndex = 0;
-          this.lastMessage = `หมดลูกแดงแล้ว! เก็บสีเริ่มจากลูกเหลือง`;
+          this.lastMessage = `ลง${colorName} +${pts}! หมดแดงแล้ว — เริ่มเก็บสีจากลูกเหลือง`;
         }
       } else if (this.targetPhase === 'clearance') {
+        const colorName = COLOR_THAI_NAMES[nonCuePotted[0]?.id] || 'สี';
         this.clearanceIndex++;
         if (this.clearanceIndex >= COLOR_SEQUENCE.length) {
           this.finishFrame();
           return { foul: false, scored: pts, turnChanged: false, frameOver: true, message: this.lastMessage };
         }
-        this.lastMessage = `เก็บสีสำเร็จ +${pts}! เบรค ${this.currentBreak}`;
+        const nextId = COLOR_SEQUENCE[this.clearanceIndex];
+        this.lastMessage = `เก็บ${colorName} +${pts}! เบรค ${this.currentBreak} — ต่อไปลูก${COLOR_THAI_NAMES[nextId]}`;
       }
 
       return { foul: false, scored: pts, turnChanged: false, message: this.lastMessage };
@@ -253,7 +286,7 @@ export class SnookerRules {
     this.currentBreak = 0;
     this.currentPlayer = 1 - this.currentPlayer;
     this.syncPhaseAfterTurnEnd(balls);
-    this.lastMessage = `สลับตาเป็นของ ${this.players[this.currentPlayer].name}`;
+    this.lastMessage = `สลับตาเป็นของ ${this.players[this.currentPlayer].name} (${this.getTargetLabel()})`;
     return { foul: false, scored: 0, turnChanged: true, message: this.lastMessage };
   }
 
@@ -263,7 +296,7 @@ export class SnookerRules {
       this.targetPhase = 'red';
     } else {
       this.targetPhase = 'clearance';
-      // Advance clearanceIndex to first unpotted color
+      // Advance clearanceIndex to first unpotted color in official order: Yellow -> Green -> Brown -> Blue -> Pink -> Black
       let idx = 0;
       while (idx < COLOR_SEQUENCE.length) {
         const b = balls.find((ball) => ball.id === COLOR_SEQUENCE[idx]);
