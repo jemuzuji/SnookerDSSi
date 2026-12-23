@@ -294,7 +294,11 @@ function initNewFrame() {
   state.botThinking = false;
   state.aimAngle = 0;
   state.fineAimBase = 0;
+  state.aimLocked = false;
+  $('btn-aim-lock').classList.remove('locked');
+  $('btn-aim-lock').textContent = '🔓';
   $('fine-aim-slider').value = 0;
+  setSpinValues(0, 0);
 
   physics.setTableSize(state.sizeKey);
   scene3D.syncBalls(state.balls);
@@ -658,10 +662,15 @@ net.on('ANCHOR_SYNCED', () => {
 });
 
 net.on('START_MATCH', (anchor) => {
-  if (anchor && !state.guestAnchorSynced) {
-    scene3D.applySharedAnchor(anchor);
-    state.hostAnchorLocked = true;
-    state.guestAnchorSynced = true;
+  if (anchor) {
+    if (anchor.redCount) state.redCount = anchor.redCount;
+    if (anchor.sizeKey && anchor.sizeKey !== state.sizeKey) applySize(anchor.sizeKey);
+    if (anchor.themeKey && anchor.themeKey !== state.themeKey) applyTheme(anchor.themeKey);
+    if (!state.guestAnchorSynced) {
+      scene3D.applySharedAnchor(anchor);
+      state.hostAnchorLocked = true;
+      state.guestAnchorSynced = true;
+    }
   }
   initNewFrame();
   setScreen('game');
@@ -1282,6 +1291,9 @@ scene3D.renderer.setAnimationLoop((timestamp, frame) => {
     } else {
       scene3D.syncBalls(state.balls, dt);
     }
+  } else if (scene3D.droppingBalls.size > 0) {
+    // Continue gravity pocket-drop animation even after remaining balls halt
+    scene3D.syncBalls(state.balls, dt);
   }
 
   // Show cue stick during aiming mode or opponent's turn in 2-Device AR

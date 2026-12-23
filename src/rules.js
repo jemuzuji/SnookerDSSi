@@ -175,24 +175,35 @@ export class SnookerRules {
     let foulReason = '';
     let foulPoints = 4;
 
+    // Official WPBSA Snooker minimum foul value includes the ball-on in clearance (e.g., Blue=5, Pink=6, Black=7)
+    const clearanceBallOnPts =
+      this.targetPhase === 'clearance'
+        ? COLOR_BALLS[this.clearanceIndex]?.points || 4
+        : 4;
+    const hitBallObj = firstHitId ? balls.find((b) => b.id === firstHitId) : null;
+
     if (cuePotted) {
       foul = true;
       foulReason = 'ขาวเปลี่ยน! (In-off)';
+      foulPoints = Math.max(foulPoints, clearanceBallOnPts, hitBallObj ? hitBallObj.points : 4);
     }
 
     if (!firstHitId) {
       foul = true;
+      foulPoints = Math.max(foulPoints, clearanceBallOnPts);
       foulReason = foulReason || 'แทงไม่โดนลูกเป้าหมาย';
     } else if (!requiredIds.includes(firstHitId)) {
-      const hitBall = balls.find((b) => b.id === firstHitId);
-      const hitName = hitBall?.type === 'red' ? 'ลูกแดง' : (COLOR_THAI_NAMES[hitBall?.id] || hitBall?.id || '');
+      const hitName = hitBallObj?.type === 'red' ? 'ลูกแดง' : (COLOR_THAI_NAMES[hitBallObj?.id] || hitBallObj?.id || '');
       foul = true;
-      foulPoints = Math.max(foulPoints, hitBall ? hitBall.points : 4);
+      foulPoints = Math.max(foulPoints, clearanceBallOnPts, hitBallObj ? hitBallObj.points : 4);
       foulReason = foulReason || `แทงโดนลูกผิดเป้าหมาย (${hitName})`;
     }
 
     // Check illegally potted balls
     const nonCuePotted = pottedBalls.filter((b) => b.id !== 'cue');
+    if (nonCuePotted.length > 0 && foul) {
+      foulPoints = Math.max(foulPoints, ...nonCuePotted.map((b) => b.points));
+    }
     if (this.targetPhase === 'red') {
       const wrongPotted = nonCuePotted.filter((b) => b.type !== 'red');
       if (wrongPotted.length > 0) {
@@ -213,7 +224,7 @@ export class SnookerRules {
       const wrongPotted = nonCuePotted.filter((b) => b.id !== reqId);
       if (wrongPotted.length > 0) {
         foul = true;
-        foulPoints = Math.max(foulPoints, ...wrongPotted.map((b) => b.points));
+        foulPoints = Math.max(foulPoints, clearanceBallOnPts, ...wrongPotted.map((b) => b.points));
         foulReason = foulReason || `ลงลูกสีผิดลำดับ (ต้องเก็บลูก${COLOR_THAI_NAMES[reqId] || reqId})`;
       }
     }

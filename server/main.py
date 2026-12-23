@@ -73,9 +73,9 @@ class LocalizeRequest(BaseModel):
 
 def _prune_old_rooms() -> None:
     now = time.time()
-    expired = [k for k, v in ROOM_ANCHORS.items() if now - v["created_at"] > ANCHOR_TTL_SECONDS]
+    expired = [k for k, v in list(ROOM_ANCHORS.items()) if now - v["created_at"] > ANCHOR_TTL_SECONDS]
     for k in expired:
-        del ROOM_ANCHORS[k]
+        ROOM_ANCHORS.pop(k, None)
 
 
 def _decode_b64_gray(image_b64: str, max_dim: int = 720) -> np.ndarray:
@@ -219,11 +219,19 @@ def localize_guest(req: LocalizeRequest) -> Dict[str, Any]:
     pts_guest = np.array([kps_g[m.trainIdx].pt for m in good_matches], dtype=np.float64)
 
     h_g, w_g = gray.shape[:2]
-    K = _build_camera_matrix(w_g, h_g, req.fov_deg)
+    K_host = _build_camera_matrix(anchor["width"], anchor["height"], anchor.get("fov_deg", 54.0))
+    K_guest = _build_camera_matrix(w_g, h_g, req.fov_deg)
+
+    # Normalize each device's keypoints with its OWN camera intrinsics so mixed devices
+    # (e.g. iPhone Portrait + iPad Landscape) match with exact epipolar geometry
+    pts_host_norm = cv2.undistortPoints(pts_host.reshape(-1, 1, 2), K_host, None).reshape(-1, 2)
+    pts_guest_norm = cv2.undistortPoints(pts_guest.reshape(-1, 1, 2), K_guest, None).reshape(-1, 2)
+    K_eye = np.eye(3, dtype=np.float64)
+    norm_thresh = 1.5 / max(K_host[0, 0], K_guest[0, 0])
 
     # Estimate relative 6DoF camera pose via RANSAC Essential Matrix
     E, mask_e = cv2.findEssentialMat(
-        pts_host, pts_guest, K, method=cv2.RANSAC, prob=0.999, threshold=1.5
+        pts_host_norm, pts_guest_norm, K_eye, method=cv2.RANSAC, prob=0.999, threshold=norm_thresh
     )
 
     if E is None or mask_e is None:
@@ -235,7 +243,7 @@ def localize_guest(req: LocalizeRequest) -> Dict[str, Any]:
             "message": "คำนวณมุมกล้องไม่ได้ ลองขยับมุมเล็กน้อยแล้วส่องไปบริเวณเดียวกันอีกครั้ง",
         }
 
-    inlier_count, R, t, mask_pose = cv2.recoverPose(E, pts_host, pts_guest, K, mask=mask_e)
+    inlier_count, R, t, mask_pose = cv2.recoverPose(E, pts_host_norm, pts_guest_norm, K_eye, mask=mask_e)
     inlier_count = int(inlier_count)
 
     if inlier_count < 12:

@@ -415,6 +415,33 @@ export class SnookerScene {
     return mesh;
   }
 
+  /**
+   * Recursively disposes GPU geometries and materials before rebuilding the table
+   * to prevent Safari iOS/iPadOS WebGL memory leaks when switching sizes/themes.
+   */
+  _disposeGroup(group) {
+    const disposedGeos = new Set();
+    const disposedMats = new Set();
+    group.traverse((obj) => {
+      if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+        disposedGeos.add(obj.geometry);
+        obj.geometry.dispose();
+      }
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && !disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        }
+      }
+    });
+    while (group.children.length) {
+      group.remove(group.children[0]);
+    }
+  }
+
   rebuildTable(sizeKey, themeKey) {
     this.sizeKey = sizeKey;
     this.themeKey = themeKey;
@@ -424,12 +451,8 @@ export class SnookerScene {
     const theme = TABLE_THEMES[themeKey] || TABLE_THEMES.mahogany;
     const assets = this._getThemeAssets(themeKey, theme);
 
-    while (this.tableMeshGroup.children.length) {
-      this.tableMeshGroup.remove(this.tableMeshGroup.children[0]);
-    }
-    while (this.arGridGroup.children.length) {
-      this.arGridGroup.remove(this.arGridGroup.children[0]);
-    }
+    this._disposeGroup(this.tableMeshGroup);
+    this._disposeGroup(this.arGridGroup);
 
     const H = spec.height;
     const playL = spec.playLength;
