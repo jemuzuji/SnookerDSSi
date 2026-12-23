@@ -142,19 +142,28 @@
         </div>
 
         <div class="cal-status-right">
+          <span id="cal-compass-badge" class="compass-badge">🧭 --°</span>
           <span id="cal-player-status" class="status-badge">พร้อมวางโต๊ะ</span>
           <button id="btn-cal-webxr" class="icon-pill hidden">🥽 WebXR เดินรอบโต๊ะ</button>
           <button id="btn-cal-cam" class="icon-pill">📷 กล้อง AR</button>
         </div>
       </header>
 
-      <div class="cal-hint-pill">
-        ลากบนหน้าจอเพื่อหมุนมุมมอง • ปรับขนาดโต๊ะ 8 / 10 / 12 ฟุตให้พอดีห้องจริง แล้วกดล็อกโต๊ะ
+      <div class="cal-hint-pill" id="cal-instruction">
+        เล็งเป้า + ไปที่จุดกลางโต๊ะบนพื้นเดียวกันทั้ง 2 เครื่อง แล้วกดล็อกตำแหน่งเพื่อให้โต๊ะอยู่จุดเดียวกัน
+      </div>
+
+      <!-- Center AR Floor Reference Crosshair -->
+      <div class="ar-reticle" id="ar-reticle">
+        <div class="reticle-ring"></div>
+        <div class="reticle-cross-h"></div>
+        <div class="reticle-cross-v"></div>
+        <span class="reticle-label" id="reticle-label">จุดกลางโต๊ะร่วมกัน (Shared Anchor)</span>
       </div>
 
       <footer class="cal-bottombar glass-bar">
         <div class="cal-control-group">
-          <span class="cal-mini-label">ขนาดโต๊ะ (1:1)</span>
+          <span class="cal-mini-label">ขนาด (1:1)</span>
           <div class="pill-row" id="cal-size-selector">
             <button class="mini-pill" data-size="8ft">8 FT</button>
             <button class="mini-pill" data-size="10ft">10 FT</button>
@@ -162,10 +171,16 @@
           </div>
         </div>
 
+        <div class="cal-control-group">
+          <span class="cal-mini-label">ระยะห่าง</span>
+          <input id="cal-dist-slider" type="range" min="1.4" max="3.8" step="0.1" value="2.3" style="width:82px;accent-color:var(--accent-2);" />
+          <span class="cal-mini-label" id="cal-dist-val">2.3ม.</span>
+        </div>
+
         <button id="btn-rotate-90" class="icon-pill">↻ หมุน 90°</button>
 
         <div class="cal-control-group">
-          <span class="cal-mini-label">สไตล์โต๊ะ</span>
+          <span class="cal-mini-label">สไตล์</span>
           <div class="pill-row" id="cal-style-selector">
             <button class="mini-pill active" data-theme="mahogany">Mahogany</button>
             <button class="mini-pill" data-theme="oak">Oak</button>
@@ -173,7 +188,8 @@
           </div>
         </div>
 
-        <button id="btn-lock-play" class="btn-lock">▶ ล็อกโต๊ะ & เริ่มเล่น</button>
+        <button id="btn-sync-anchor" class="btn-sync hidden">📍 ล็อกจุดร่วมกัน</button>
+        <button id="btn-lock-play" class="btn-lock">🔒 ล็อกโต๊ะ & เริ่มเล่น</button>
       </footer>
     </section>
 

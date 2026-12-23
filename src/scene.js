@@ -8,10 +8,29 @@ export class SnookerScene {
 
     this.sizeKey = '12ft';
     this.themeKey = 'mahogany';
-    this.cameraMode = 'cue'; // 'cue' | 'top' | 'orbit' | 'calibration'
+    this.cameraMode = 'cue'; // 'world-lock' | 'cue' | 'top' | 'orbit' | 'calibration'
     this.arActive = false;
+    this.worldLocked = false;
     this.webXRSession = null;
     this.mediaStream = null;
+
+    // Shared AR World Anchor (identical physical position & heading on both phones)
+    this.sharedAnchor = {
+      headingDeg: 0,    // Magnetic compass heading (0-360) of table -Z axis
+      distance: 2.3,    // Standing distance from table center (meters)
+      rotY: 0,          // Table rotation (radians)
+      locked: false,
+    };
+
+    // Live phone orientation for World-Locked AR tracking
+    this.deviceOrient = {
+      headingDeg: null,
+      beta: 65,
+      gamma: 0,
+      smoothHeading: null,
+      smoothPitch: 0.48,
+      hasData: false,
+    };
 
     // Calibration / AR table offset (in meters, 1:1 real scale)
     this.tablePose = {
@@ -71,7 +90,6 @@ export class SnookerScene {
     this.hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.85);
     this.scene.add(this.hemiLight);
 
-    // Overhead snooker canopy light
     this.spotLight1 = new THREE.SpotLight(0xfffbeb, 3.2, 12, Math.PI / 2.6, 0.45, 1.2);
     this.spotLight1.position.set(0, 3.1, -0.7);
     this.spotLight1.castShadow = true;
@@ -89,7 +107,6 @@ export class SnookerScene {
   }
 
   _initGroups() {
-    // Studio floor (hidden when Camera AR is active)
     const studioGeo = new THREE.PlaneGeometry(24, 24);
     const studioMat = new THREE.MeshStandardMaterial({
       color: 0x0f172a,
@@ -101,7 +118,6 @@ export class SnookerScene {
     this.studioFloor.receiveShadow = true;
     this.scene.add(this.studioFloor);
 
-    // Root group for the entire 1:1 snooker table + balls + cue + AR floor grid
     this.tableRoot = new THREE.Group();
     this.scene.add(this.tableRoot);
 
@@ -126,9 +142,6 @@ export class SnookerScene {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
   }
 
-  /**
-   * Rebuilds the 3D Snooker table at true 1:1 meters for 8ft / 10ft / 12ft and selected theme.
-   */
   rebuildTable(sizeKey, themeKey) {
     this.sizeKey = sizeKey;
     this.themeKey = themeKey;
@@ -137,7 +150,6 @@ export class SnookerScene {
     const spec = geom.spec;
     const theme = TABLE_THEMES[themeKey] || TABLE_THEMES.mahogany;
 
-    // Clear previous table meshes & AR grid
     while (this.tableMeshGroup.children.length) {
       this.tableMeshGroup.remove(this.tableMeshGroup.children[0]);
     }
@@ -193,7 +205,6 @@ export class SnookerScene {
       new THREE.Line(new THREE.BufferGeometry().setFromPoints(dPts), lineMat)
     );
 
-    // Spot markers
     const spotGeo = new THREE.CircleGeometry(0.011, 16);
     const spotMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 });
     for (const key of ['blue', 'pink', 'black', 'brown']) {
@@ -228,14 +239,11 @@ export class SnookerScene {
     const halfSegL = (playL - pocketGap * 2.5) / 2;
     const endSegW = playW - pocketGap * 1.9;
 
-    // Top & bottom outer rails
     addRail(outerW, railHeight, railThick, 0, railY, -playL / 2 - railThick / 2, woodMat);
     addRail(outerW, railHeight, railThick, 0, railY, playL / 2 + railThick / 2, woodMat);
-    // Left & right outer rails
     addRail(railThick, railHeight, outerL, -playW / 2 - railThick / 2, railY, 0, woodMat);
     addRail(railThick, railHeight, outerL, playW / 2 + railThick / 2, railY, 0, woodMat);
 
-    // Inner cushions (6 segments)
     const cThick = 0.032;
     const cY = H + 0.018;
     addRail(endSegW, 0.036, cThick, 0, cY, -playL / 2 + cThick / 2, cushionMat);
@@ -245,10 +253,8 @@ export class SnookerScene {
     addRail(cThick, 0.036, halfSegL, playW / 2 - cThick / 2, cY, -playL / 4, cushionMat);
     addRail(cThick, 0.036, halfSegL, playW / 2 - cThick / 2, cY, playL / 4, cushionMat);
 
-    // Under-table apron cabinet
     addRail(outerW - 0.06, apronHeight, outerL - 0.06, 0, H - apronHeight / 2 - 0.02, 0, woodMat);
 
-    // Neon LED strip along rails (for Smart Neon theme)
     if (theme.ledColor) {
       const ledMat = new THREE.MeshBasicMaterial({ color: theme.ledColor });
       const ledY = H - 0.02;
@@ -258,7 +264,7 @@ export class SnookerScene {
       addRail(0.012, 0.012, outerL + 0.008, outerW / 2, ledY, 0, ledMat);
     }
 
-    // 4. Pockets (holes + brass/trim rings)
+    // 4. Pockets
     const pocketMat = new THREE.MeshBasicMaterial({ color: theme.pocketColor });
     const trimMat = new THREE.MeshStandardMaterial({
       color: theme.trimColor,
@@ -279,7 +285,7 @@ export class SnookerScene {
       this.tableMeshGroup.add(ring);
     }
 
-    // 5. Sturdy Legs (6 legs for 8ft/10ft, 8 legs for 12ft)
+    // 5. Legs (6 legs for 8ft/10ft, 8 legs for 12ft)
     const legHeight = H - apronHeight;
     const legGeo = new THREE.CylinderGeometry(0.052, 0.042, legHeight, 16);
     const footGeo = new THREE.CylinderGeometry(0.048, 0.054, 0.035, 16);
@@ -302,7 +308,7 @@ export class SnookerScene {
       }
     }
 
-    // 6. AR Floor Calibration Grid (shown in calibration mode or Neon mode)
+    // 6. AR Floor Calibration Grid & Center Anchor Marker
     const gridW = outerW + 0.45;
     const gridL = outerL + 0.45;
     const gridMat = new THREE.LineBasicMaterial({
@@ -321,7 +327,15 @@ export class SnookerScene {
       new THREE.Line(new THREE.BufferGeometry().setFromPoints(borderPts), gridMat)
     );
 
-    // Subtle interior grid lines
+    // Glowing floor center anchor ring directly under the blue spot
+    const anchorRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.14, 0.18, 32),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+    );
+    anchorRing.rotation.x = -Math.PI / 2;
+    anchorRing.position.set(0, 0.008, 0);
+    this.arGridGroup.add(anchorRing);
+
     const subMat = new THREE.LineBasicMaterial({
       color: theme.gridColor,
       transparent: true,
@@ -350,7 +364,6 @@ export class SnookerScene {
       );
     }
 
-    // Refresh cue stick & guide materials for new theme
     this._updateCueTheme(theme);
     this.applyTablePose();
   }
@@ -372,7 +385,6 @@ export class SnookerScene {
     this.aimObjLine = new THREE.Line(new THREE.BufferGeometry(), objMat);
     this.guideGroup.add(this.aimObjLine);
 
-    // Ghost ball ring
     const ghostGeo = new THREE.RingGeometry(BALL_RADIUS * 0.78, BALL_RADIUS * 1.04, 28);
     const ghostMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
@@ -386,7 +398,6 @@ export class SnookerScene {
   }
 
   _initCueStick() {
-    // 1.45m official snooker cue stick aligned along +Z (pointing toward -Z)
     this.cuePivot = new THREE.Group();
     const shaftGeo = new THREE.CylinderGeometry(0.0048, 0.0095, 0.92, 14);
     shaftGeo.rotateX(Math.PI / 2);
@@ -407,7 +418,6 @@ export class SnookerScene {
 
     this.cueStickMesh = new THREE.Group();
     this.cueStickMesh.add(shaft, butt, tip);
-    // Slight natural 4-degree downward angle
     this.cueStickMesh.rotation.x = -0.065;
     this.cuePivot.add(this.cueStickMesh);
     this.cueGroup.add(this.cuePivot);
@@ -423,7 +433,6 @@ export class SnookerScene {
     const H = (TABLE_SIZES[this.sizeKey] || TABLE_SIZES['12ft']).height;
     const ballY = H + BALL_RADIUS;
 
-    // Remove stale meshes if ball set changed (e.g. 6-red <-> 15-red)
     const activeIds = new Set(balls.map((b) => b.id));
     for (const [id, mesh] of this.ballMeshes.entries()) {
       if (!activeIds.has(id)) {
@@ -453,7 +462,6 @@ export class SnookerScene {
       mesh.visible = !b.potted;
       if (!b.potted) {
         mesh.position.set(b.x, ballY, b.z);
-        // Visual rolling rotation
         if (Math.abs(b.vx) > 0.001 || Math.abs(b.vz) > 0.001) {
           mesh.rotation.x += (b.vz * dt) / BALL_RADIUS;
           mesh.rotation.z -= (b.vx * dt) / BALL_RADIUS;
@@ -473,11 +481,9 @@ export class SnookerScene {
     const H = (TABLE_SIZES[this.sizeKey] || TABLE_SIZES['12ft']).height;
     const ballY = H + BALL_RADIUS;
 
-    // Position cue pivot at cue ball and rotate along aimAngle
     this.cuePivot.position.set(cue.x, ballY, cue.z);
     this.cuePivot.rotation.y = -aimAngle;
 
-    // Pull back cue stick with power
     const pullback = 0.015 + power * 0.28 - this.cueStrikeAnim * 0.22;
     this.cueStickMesh.position.set(0, 0, Math.max(-0.02, pullback));
 
@@ -524,8 +530,43 @@ export class SnookerScene {
   }
 
   /**
-   * Starts rear camera passthrough (works on iPhone Safari, Android Chrome, and Desktop).
+   * Updates live compass heading & phone tilt for World-Locked Shared AR.
    */
+  setDeviceOrientation(headingDeg, beta, gamma) {
+    if (headingDeg !== null && !Number.isNaN(headingDeg)) {
+      this.deviceOrient.headingDeg = headingDeg;
+      if (this.deviceOrient.smoothHeading === null) {
+        this.deviceOrient.smoothHeading = headingDeg;
+      } else {
+        const diff = ((headingDeg - this.deviceOrient.smoothHeading + 540) % 360) - 180;
+        this.deviceOrient.smoothHeading = (this.deviceOrient.smoothHeading + diff * 0.22 + 360) % 360;
+      }
+      this.deviceOrient.hasData = true;
+    }
+    if (beta !== null && !Number.isNaN(beta)) {
+      this.deviceOrient.beta = beta;
+      const clampedBeta = Math.max(15, Math.min(88, beta));
+      const targetPitch = ((90 - clampedBeta) / 75) * 0.85 + 0.16;
+      this.deviceOrient.smoothPitch += (targetPitch - this.deviceOrient.smoothPitch) * 0.18;
+    }
+    if (gamma !== null && !Number.isNaN(gamma)) {
+      this.deviceOrient.gamma = gamma;
+    }
+  }
+
+  /**
+   * Locks the 3D table to a shared real-world compass heading & distance on BOTH devices.
+   */
+  applySharedAnchor(anchor) {
+    this.sharedAnchor = { ...this.sharedAnchor, ...anchor, locked: true };
+    this.worldLocked = true;
+    this.tablePose.rotY = this.sharedAnchor.rotY || 0;
+    this.tablePose.x = 0;
+    this.tablePose.y = 0;
+    this.tablePose.z = 0;
+    this.applyTablePose();
+  }
+
   async startCameraPassthrough() {
     if (this.mediaStream) return true;
     try {
@@ -586,10 +627,9 @@ export class SnookerScene {
       this.renderer.setClearColor(0x000000, 0);
       this.renderer.xr.setReferenceSpaceType('local-floor');
       await this.renderer.xr.setSession(session);
-      // Place 1:1 table 2.2m in front of user on the real floor
       this.tablePose.x = 0;
       this.tablePose.y = 0;
-      this.tablePose.z = -2.2;
+      this.tablePose.z = -(this.sharedAnchor.distance || 2.3);
       this.applyTablePose();
 
       session.addEventListener('end', () => {
@@ -605,28 +645,49 @@ export class SnookerScene {
   }
 
   /**
-   * Positions the camera smoothly for Cue View (1:1 eye-level), Top View, Calibration, or Free Walk-Around.
+   * Positions camera for World-Locked Shared AR, Cue View, Top View, Calibration, or Free Walk-Around.
    */
   updateCamera(balls, aimAngle, dt = 0.016) {
-    if (this.webXRSession) return; // WebXR controls camera directly
+    if (this.webXRSession) return;
 
     const spec = TABLE_SIZES[this.sizeKey] || TABLE_SIZES['12ft'];
     const H = spec.height;
     const cue = balls.find((b) => b.id === 'cue');
-    const lerpFactor = Math.min(1, dt * 7);
+    const lerpFactor = Math.min(1, dt * 8);
 
     const targetPos = new THREE.Vector3();
     const lookTarget = new THREE.Vector3();
 
-    if (this.cameraMode === 'calibration') {
-      const dist = spec.outerLength * 1.12;
-      const yaw = this.orbitYaw + this.gyroOffsetYaw;
+    if (this.cameraMode === 'world-lock' && this.sharedAnchor.locked) {
+      // Table stays FIXED in real-world compass space on BOTH devices.
+      // Moving/turning your phone physically around the room orbits around the stationary table!
+      let relYawRad = this.orbitYaw;
+      if (this.deviceOrient.hasData && this.deviceOrient.smoothHeading !== null) {
+        const deltaDeg = ((this.deviceOrient.smoothHeading - this.sharedAnchor.headingDeg + 540) % 360) - 180;
+        relYawRad = (deltaDeg * Math.PI) / 180;
+      }
+      const pitch = this.deviceOrient.hasData ? this.deviceOrient.smoothPitch : 0.42;
+      const d = this.sharedAnchor.distance || 2.3;
+
+      targetPos.set(
+        Math.sin(relYawRad) * Math.cos(pitch) * d,
+        H + Math.sin(pitch) * d,
+        Math.cos(relYawRad) * Math.cos(pitch) * d
+      );
+      lookTarget.set(0, H, 0);
+    } else if (this.cameraMode === 'calibration') {
+      const dist = this.sharedAnchor.distance || spec.outerLength * 1.05;
+      let yaw = this.orbitYaw;
+      if (this.sharedAnchor.locked && this.deviceOrient.hasData && this.deviceOrient.smoothHeading !== null) {
+        const deltaDeg = ((this.deviceOrient.smoothHeading - this.sharedAnchor.headingDeg + 540) % 360) - 180;
+        yaw = (deltaDeg * Math.PI) / 180;
+      }
       targetPos.set(
         Math.sin(yaw) * dist,
-        H + 1.55,
+        H + 1.25,
         Math.cos(yaw) * dist
       );
-      lookTarget.set(0, H * 0.72, 0);
+      lookTarget.set(0, H * 0.78, 0);
     } else if (this.cameraMode === 'top') {
       targetPos.set(0, H + spec.outerLength * 1.25, 0.01);
       lookTarget.set(0, H, 0);
@@ -641,7 +702,6 @@ export class SnookerScene {
       );
       lookTarget.set(0, H, 0);
     } else {
-      // 'cue' — True 1:1 eye-level standing behind the cue ball
       const cx = cue && !cue.potted ? cue.x : 0;
       const cz = cue && !cue.potted ? cue.z : spec.playLength * 0.3;
       const dx = Math.sin(aimAngle);
@@ -652,7 +712,6 @@ export class SnookerScene {
       lookTarget.set(cx + dx * 1.15, H + 0.02, cz + dz * 1.15);
     }
 
-    // Apply tableRoot transform to targetPos & lookTarget so AR rotation/position matches
     targetPos.applyMatrix4(this.tableRoot.matrixWorld);
     lookTarget.applyMatrix4(this.tableRoot.matrixWorld);
 

@@ -28,14 +28,19 @@ const state = {
   gyroBaseAlpha: null,
   gyroBaseBeta: null,
 
+  // Shared 2-Device AR Anchor state
+  compassHeading: null,
+  hostAnchorLocked: false,
+  guestAnchorSynced: false,
+  lastAimBroadcast: 0,
+
   // Runtime
   balls: [],
   isMoving: false,
   botThinking: false,
-  localPlayerIndex: 0, // 0 for host / player1, 1 for guest
+  localPlayerIndex: 0,
 };
 
-// Core engines
 const canvas = document.getElementById('game-canvas');
 const videoEl = document.getElementById('ar-camera-video');
 const scene3D = new SnookerScene(canvas, videoEl);
@@ -43,9 +48,6 @@ const physics = new SnookerPhysics(state.sizeKey);
 let rules = new SnookerRules({ mode: state.mode, redCount: state.redCount, sizeKey: state.sizeKey });
 const net = new NetworkManager();
 
-// =========================================================
-// Helpers & UI Sync
-// =========================================================
 const $ = (id) => document.getElementById(id);
 
 let toastTimer = null;
@@ -56,6 +58,22 @@ function showToast(msg, duration = 2600) {
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), duration);
+}
+
+const CAM_VIEWS = [
+  { key: 'world-lock', label: '🔒 ล็อกโต๊ะ AR' },
+  { key: 'cue', label: '👁 มุมแทง' },
+  { key: 'top', label: '👁 มุมสูง' },
+  { key: 'orbit', label: '👁 เดินรอบโต๊ะ' },
+];
+let camViewIdx = 1;
+
+function setCameraViewByKey(key) {
+  const idx = CAM_VIEWS.findIndex((v) => v.key === key);
+  if (idx >= 0) camViewIdx = idx;
+  scene3D.cameraMode = CAM_VIEWS[camViewIdx].key;
+  $('btn-hud-camview').textContent = CAM_VIEWS[camViewIdx].label;
+  $('btn-hud-camview').classList.toggle('active-on', scene3D.cameraMode === 'world-lock');
 }
 
 function setScreen(name) {
@@ -70,9 +88,15 @@ function setScreen(name) {
   } else if (name === 'calibration') {
     scene3D.cameraMode = 'calibration';
     scene3D.setCalibrationVisible(true);
+    updateCalibrationAnchorUI();
   } else {
-    scene3D.cameraMode = 'cue';
     scene3D.setCalibrationVisible(false);
+    // Automatically use World-Locked AR when table is locked (especially in 2-device mode!)
+    if (scene3D.sharedAnchor.locked) {
+      setCameraViewByKey('world-lock');
+    } else {
+      setCameraViewByKey('cue');
+    }
   }
 }
 
@@ -108,7 +132,7 @@ function isLocalPlayersTurn() {
   if (rules.frameOver || state.isMoving || state.botThinking) return false;
   if (state.mode === 'bot') return rules.currentPlayer === 0;
   if (state.mode === 'online') return rules.currentPlayer === state.localPlayerIndex;
-  return true; // pass & play
+  return true;
 }
 
 function updateHUD() {
@@ -125,14 +149,74 @@ function updateHUD() {
   $('hud-target-text').textContent = `เป้าหมาย: ${rules.getTargetLabel()}`;
   $('hud-reds-left').textContent = `แดงเหลือ ${rules.getRemainingReds(state.balls)}`;
 
-  const canShoot = isLocalPlayersTurn();
-  $('btn-strike').disabled = !canShoot;
+  $('btn-strike').disabled = !isLocalPlayersTurn();
 
   if (net.roomCode && state.mode === 'online') {
-    $('hud-room-badge').textContent = net.roomCode;
+    const syncTag = state.hostAnchorLocked && state.guestAnchorSynced ? ' 🔒2/2' : '';
+    $('hud-room-badge').textContent = `${net.roomCode}${syncTag}`;
     $('hud-room-badge').classList.remove('hidden');
   } else {
     $('hud-room-badge').classList.add('hidden');
+  }
+}
+
+function updateCalibrationAnchorUI() {
+  const syncBtn = $('btn-sync-anchor');
+  const reticle = $('ar-reticle');
+  const reticleLabel = $('reticle-label');
+  const instruction = $('cal-instruction');
+
+  if (state.mode === 'online') {
+    syncBtn.classList.remove('hidden');
+    if (net.role === 'host') {
+      if (state.hostAnchorLocked && state.guestAnchorSynced) {
+        syncBtn.textContent = '🔒 ล็อกตรงกัน 2/2';
+        syncBtn.classList.add('synced');
+        reticle.classList.add('synced');
+        reticleLabel.textContent = '🔒 ตำแหน่งโต๊ะตรงกันทั้ง 2 เครื่องแล้ว';
+        instruction.textContent = 'โต๊ะล็อกตำแหน่งเดียวกันทั้ง 2 เครื่องแล้ว! กด "ล็อกโต๊ะ & เริ่มเล่น" ได้เลย';
+        $('cal-player-status').textContent = '🔒 ล็อกตำแหน่งตรงกัน 2/2';
+      } else if (state.hostAnchorLocked) {
+        syncBtn.textContent = '📍 ล็อกใหม่ (Host)';
+        syncBtn.classList.add('synced');
+        reticle.classList.add('synced');
+        reticleLabel.textContent = `ล็อกทิศ ${Math.round(scene3D.sharedAnchor.headingDeg)}° แล้ว — รอเพื่อนซิงก์`;
+        instruction.textContent = 'ให้เพื่อนยืนหันเข้าหาจุดกลางโต๊ะเดียวกัน แล้วกด "📍 ซิงก์ตำแหน่งตรงกับ Host"';
+      } else {
+        syncBtn.textContent = '📍 ล็อกจุดกลางโต๊ะ (Host)';
+        syncBtn.classList.remove('synced');
+        reticle.classList.remove('synced');
+        reticleLabel.textContent = 'เล็ง + ไปที่จุดกลางโต๊ะบนพื้นจริง';
+        instruction.textContent = 'วางของหรือเลือกจุดกลางโต๊ะบนพื้น เล็งเป้า + ให้ตรงแล้วกด "📍 ล็อกจุดกลางโต๊ะ (Host)"';
+      }
+    } else {
+      // Guest
+      if (state.guestAnchorSynced) {
+        syncBtn.textContent = '🔒 ซิงก์ตรงกับ Host แล้ว';
+        syncBtn.classList.add('synced');
+        reticle.classList.add('synced');
+        reticleLabel.textContent = '🔒 ตำแหน่งโต๊ะตรงกับ Host แล้ว';
+        instruction.textContent = 'ซิงก์ตำแหน่งเรียบร้อย! โต๊ะถูกล็อกตรงกับเครื่อง Host แล้ว รอเริ่มเกมได้เลย';
+        $('cal-player-status').textContent = '🔒 ล็อกตำแหน่งตรงกัน 2/2';
+      } else if (state.hostAnchorLocked) {
+        syncBtn.textContent = '📍 ซิงก์ตำแหน่งตรงกับ Host';
+        syncBtn.classList.remove('synced');
+        reticle.classList.remove('synced');
+        reticleLabel.textContent = 'เล็ง + ไปที่จุดเดียวกับ Host แล้วกดซิงก์';
+        instruction.textContent = 'Host ล็อกจุดกลางโต๊ะแล้ว! หันกล้องไปที่จุดเดียวกันบนพื้นแล้วกด "📍 ซิงก์ตำแหน่งตรงกับ Host"';
+      } else {
+        syncBtn.textContent = '⏳ รอ Host ล็อกจุดกลางโต๊ะ';
+        syncBtn.classList.remove('synced');
+        reticle.classList.remove('synced');
+        reticleLabel.textContent = 'รอเครื่อง Host กดล็อกจุดกลางโต๊ะ...';
+        instruction.textContent = 'รอเครื่อง Host เล็งจุดกลางโต๊ะและกดล็อกตำแหน่งก่อน จากนั้นค่อยกดซิงก์บนเครื่องนี้';
+      }
+    }
+  } else {
+    syncBtn.classList.add('hidden');
+    reticle.classList.toggle('synced', scene3D.sharedAnchor.locked);
+    reticleLabel.textContent = 'จุดกลางโต๊ะ (1:1 Real Scale)';
+    instruction.textContent = 'เล็งเป้า + ไปที่พื้นห้อง ปรับขนาด 8 / 10 / 12 ฟุต แล้วกด "🔒 ล็อกโต๊ะ & เริ่มเล่น"';
   }
 }
 
@@ -180,10 +264,18 @@ function initNewFrame() {
   showToast(rules.lastMessage);
 }
 
+function broadcastAimThrottled() {
+  if (state.mode !== 'online' || !net.connected || !isLocalPlayersTurn()) return;
+  const now = performance.now();
+  if (now - state.lastAimBroadcast > 80) {
+    state.lastAimBroadcast = now;
+    net.send('AIM_UPDATE', { angle: state.aimAngle, power: state.power });
+  }
+}
+
 function executeShot(angle, power, spinX, spinY, fromRemote = false) {
   if (state.isMoving) return;
 
-  // Broadcast to opponent in 2-Device Online AR mode
   if (state.mode === 'online' && !fromRemote && net.connected) {
     net.send('SHOT', { angle, power, spinX, spinY });
   }
@@ -200,7 +292,6 @@ function executeShot(angle, power, spinX, spinY, fromRemote = false) {
 function onBallsStopped() {
   state.isMoving = false;
 
-  // In online mode, Host is authoritative for rules & ball sync
   if (state.mode === 'online' && net.role === 'guest') {
     updateHUD();
     return;
@@ -223,7 +314,6 @@ function onBallsStopped() {
     return;
   }
 
-  // Trigger Bot turn if VS Bot
   if (state.mode === 'bot' && rules.currentPlayer === 1) {
     runBotTurn();
   }
@@ -247,8 +337,62 @@ function runBotTurn() {
 }
 
 // =========================================================
-// AR Camera, WebXR & Gyroscope
+// AR Camera, Compass & Gyroscope Orientation (iOS + Android)
 // =========================================================
+async function ensureOrientationPermission() {
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    try {
+      const res = await DeviceOrientationEvent.requestPermission();
+      return res === 'granted';
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function handleDeviceOrientationEvent(e) {
+  // iOS Safari provides true Magnetic North in webkitCompassHeading (0 = North, 90 = East)
+  let heading = null;
+  if (typeof e.webkitCompassHeading === 'number' && !Number.isNaN(e.webkitCompassHeading)) {
+    heading = e.webkitCompassHeading;
+  } else if (typeof e.alpha === 'number' && !Number.isNaN(e.alpha)) {
+    // Android Chrome deviceorientationabsolute / deviceorientation
+    heading = (360 - e.alpha) % 360;
+  }
+
+  if (heading !== null) {
+    state.compassHeading = heading;
+    const badge = $('cal-compass-badge');
+    if (badge) badge.textContent = `🧭 ${Math.round(heading)}°`;
+  }
+
+  scene3D.setDeviceOrientation(heading, e.beta ?? null, e.gamma ?? null);
+
+  // Optional Gyro fine-aim assist when user enables Gyro button
+  if (!state.gyroEnabled || e.alpha == null || e.beta == null) return;
+  if (state.gyroBaseAlpha === null) {
+    state.gyroBaseAlpha = e.alpha;
+    state.gyroBaseBeta = e.beta;
+    return;
+  }
+
+  let dAlpha = e.alpha - state.gyroBaseAlpha;
+  if (dAlpha > 180) dAlpha -= 360;
+  if (dAlpha < -180) dAlpha += 360;
+  const dBeta = e.beta - state.gyroBaseBeta;
+
+  if (state.screen === 'game' && isLocalPlayersTurn() && !state.aimLocked) {
+    state.aimAngle -= ((dAlpha * Math.PI) / 180) * 0.08;
+    state.gyroBaseAlpha = e.alpha;
+    broadcastAimThrottled();
+  }
+  scene3D.gyroOffsetPitch = Math.max(-0.25, Math.min(0.25, ((dBeta * Math.PI) / 180) * 0.35));
+}
+
+window.addEventListener('deviceorientationabsolute', handleDeviceOrientationEvent, true);
+window.addEventListener('deviceorientation', handleDeviceOrientationEvent, true);
+
 async function toggleARCamera() {
   if (scene3D.arActive) {
     scene3D.stopCameraPassthrough();
@@ -281,18 +425,10 @@ async function toggleGyroscope() {
     return;
   }
 
-  // iOS 13+ requires explicit user-gesture permission
-  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-    try {
-      const res = await DeviceOrientationEvent.requestPermission();
-      if (res !== 'granted') {
-        showToast('ไม่ได้รับอนุญาตให้ใช้เซ็นเซอร์ Gyroscope');
-        return;
-      }
-    } catch {
-      showToast('Gyroscope ใช้งานได้เฉพาะบน HTTPS');
-      return;
-    }
+  const ok = await ensureOrientationPermission();
+  if (!ok) {
+    showToast('ไม่ได้รับอนุญาตให้ใช้เซ็นเซอร์ Gyroscope / เข็มทิศ');
+    return;
   }
 
   state.gyroEnabled = true;
@@ -302,29 +438,56 @@ async function toggleGyroscope() {
   showToast('เปิด Gyroscope แล้ว — ขยับมือถือช่วยเล็งได้เลย');
 }
 
-window.addEventListener('deviceorientation', (e) => {
-  if (!state.gyroEnabled || e.alpha == null || e.beta == null) return;
-  if (state.gyroBaseAlpha === null) {
-    state.gyroBaseAlpha = e.alpha;
-    state.gyroBaseBeta = e.beta;
+// =========================================================
+// Shared Anchor Lock & Sync (2 Devices Identical Position)
+// =========================================================
+async function lockAnchorAsHost() {
+  await ensureOrientationPermission();
+  const headingDeg = state.compassHeading ?? 0;
+  const distance = parseFloat($('cal-dist-slider').value) || 2.3;
+
+  const anchor = {
+    headingDeg,
+    rotY: scene3D.tablePose.rotY,
+    distance,
+    sizeKey: state.sizeKey,
+    themeKey: state.themeKey,
+    redCount: state.redCount,
+  };
+
+  scene3D.applySharedAnchor(anchor);
+  state.hostAnchorLocked = true;
+  state.guestAnchorSynced = false;
+
+  if (state.mode === 'online' && net.connected) {
+    net.send('ANCHOR_LOCK', anchor);
+  }
+  updateCalibrationAnchorUI();
+  showToast(`🔒 ล็อกตำแหน่งโต๊ะที่ทิศ ${Math.round(headingDeg)}° แล้ว`, 2800);
+}
+
+async function syncAnchorAsGuest() {
+  if (!state.hostAnchorLocked) {
+    showToast('รอเครื่อง Host กดล็อกจุดกลางโต๊ะก่อนครับ');
     return;
   }
+  await ensureOrientationPermission();
+  // Keep Host's exact headingDeg, rotY, and distance so BOTH tables sit at the identical real-world orientation & spot
+  scene3D.applySharedAnchor({
+    ...scene3D.sharedAnchor,
+    distance: parseFloat($('cal-dist-slider').value) || scene3D.sharedAnchor.distance,
+  });
+  state.guestAnchorSynced = true;
 
-  let dAlpha = e.alpha - state.gyroBaseAlpha;
-  if (dAlpha > 180) dAlpha -= 360;
-  if (dAlpha < -180) dAlpha += 360;
-  const dBeta = e.beta - state.gyroBaseBeta;
-
-  if (state.screen === 'game' && isLocalPlayersTurn() && !state.aimLocked) {
-    // Gentle gyro fine-aim assist
-    state.aimAngle -= (dAlpha * Math.PI) / 180 * 0.08;
-    state.gyroBaseAlpha = e.alpha;
+  if (net.connected) {
+    net.send('ANCHOR_SYNCED', { guestHeading: state.compassHeading ?? 0 });
   }
-  scene3D.gyroOffsetPitch = Math.max(-0.25, Math.min(0.25, (dBeta * Math.PI) / 180 * 0.35));
-});
+  updateCalibrationAnchorUI();
+  showToast('🔒 ซิงก์ตำแหน่งโต๊ะตรงกับ Host แล้ว!', 2800);
+}
 
 // =========================================================
-// Network (2 Devices AR via PeerJS)
+// Network Events (PeerJS WebRTC)
 // =========================================================
 function openQRModal() {
   if (!net.roomCode) return;
@@ -358,9 +521,18 @@ net.on('connected', ({ role, roomCode }) => {
       themeKey: state.themeKey,
       redCount: state.redCount,
     });
+    if (state.hostAnchorLocked) {
+      net.send('ANCHOR_LOCK', {
+        ...scene3D.sharedAnchor,
+        sizeKey: state.sizeKey,
+        themeKey: state.themeKey,
+        redCount: state.redCount,
+      });
+    }
   } else {
     state.localPlayerIndex = 1;
   }
+  updateCalibrationAnchorUI();
 });
 
 net.on('ROOM_CONFIG', (cfg) => {
@@ -371,9 +543,42 @@ net.on('ROOM_CONFIG', (cfg) => {
   showToast(`ซิงก์โต๊ะ ${TABLE_SIZES[cfg.sizeKey].label} (${cfg.redCount} แดง) จาก Host แล้ว`);
 });
 
-net.on('START_MATCH', () => {
+net.on('ANCHOR_LOCK', (anchor) => {
+  state.redCount = anchor.redCount || state.redCount;
+  if (anchor.sizeKey) applySize(anchor.sizeKey);
+  if (anchor.themeKey) applyTheme(anchor.themeKey);
+  $('cal-dist-slider').value = anchor.distance || 2.3;
+  $('cal-dist-val').textContent = `${(anchor.distance || 2.3).toFixed(1)}ม.`;
+
+  scene3D.applySharedAnchor(anchor);
+  state.hostAnchorLocked = true;
+  state.guestAnchorSynced = false;
+  updateCalibrationAnchorUI();
+  showToast('Host ล็อกตำแหน่งโต๊ะแล้ว! เล็งจุดเดียวกันแล้วกดซิงก์ได้เลย', 3500);
+});
+
+net.on('ANCHOR_SYNCED', () => {
+  state.guestAnchorSynced = true;
+  updateCalibrationAnchorUI();
+  updateHUD();
+  showToast('🔒 เพื่อนซิงก์ตำแหน่งโต๊ะตรงกัน 2/2 แล้ว!', 3200);
+});
+
+net.on('START_MATCH', (anchor) => {
+  if (anchor) {
+    scene3D.applySharedAnchor(anchor);
+    state.hostAnchorLocked = true;
+    state.guestAnchorSynced = true;
+  }
   initNewFrame();
   setScreen('game');
+});
+
+net.on('AIM_UPDATE', ({ angle, power }) => {
+  if (!isLocalPlayersTurn() && !state.isMoving) {
+    state.aimAngle = angle;
+    state.power = power;
+  }
 });
 
 net.on('SHOT', ({ angle, power, spinX, spinY }) => {
@@ -411,7 +616,7 @@ net.on('disconnected', () => {
 });
 
 // =========================================================
-// Pointer / Touch Controls on 3D Canvas, Power Bar & Spin
+// Pointer / Touch Controls
 // =========================================================
 let draggingCanvas = false;
 let lastPtrX = 0;
@@ -431,13 +636,14 @@ window.addEventListener('pointermove', (e) => {
   lastPtrX = e.clientX;
   lastPtrY = e.clientY;
 
-  if (state.screen === 'setup' || state.screen === 'calibration' || scene3D.cameraMode === 'orbit') {
+  if (state.screen === 'setup' || (state.screen === 'calibration' && !scene3D.sharedAnchor.locked) || scene3D.cameraMode === 'orbit') {
     scene3D.orbitYaw -= dx * 0.0065;
     scene3D.orbitPitch = Math.max(0.18, Math.min(1.25, scene3D.orbitPitch + dy * 0.0045));
   } else if (state.screen === 'game' && isLocalPlayersTurn() && !state.aimLocked) {
     state.aimAngle += dx * 0.0045;
     state.fineAimBase = state.aimAngle;
     $('fine-aim-slider').value = 0;
+    broadcastAimThrottled();
   }
 });
 
@@ -457,6 +663,7 @@ function updatePowerFromClientY(clientY) {
   $('power-pct').textContent = `${pct}%`;
   $('power-fill').style.height = `${pct}%`;
   $('power-thumb').style.bottom = `${pct}%`;
+  broadcastAimThrottled();
 }
 
 powerTrack.addEventListener('pointerdown', (e) => {
@@ -469,9 +676,7 @@ powerTrack.addEventListener('pointermove', (e) => {
   if (!draggingPower) return;
   updatePowerFromClientY(e.clientY);
 });
-powerTrack.addEventListener('pointerup', () => {
-  draggingPower = false;
-});
+powerTrack.addEventListener('pointerup', () => { draggingPower = false; });
 
 // Spin Ball Selector
 const spinBall = $('spin-ball');
@@ -486,12 +691,9 @@ function updateSpinFromPointer(clientX, clientY) {
   let dx = (clientX - cx) / r;
   let dy = (clientY - cy) / r;
   const dist = Math.hypot(dx, dy);
-  if (dist > 1) {
-    dx /= dist;
-    dy /= dist;
-  }
+  if (dist > 1) { dx /= dist; dy /= dist; }
   state.spinX = dx;
-  state.spinY = -dy; // Up = Top Spin (+1), Down = Back Spin (-1)
+  state.spinY = -dy;
   spinDot.style.left = `${50 + dx * 38}%`;
   spinDot.style.top = `${50 + dy * 38}%`;
 }
@@ -506,9 +708,7 @@ spinBall.addEventListener('pointermove', (e) => {
   if (!draggingSpin) return;
   updateSpinFromPointer(e.clientX, e.clientY);
 });
-spinBall.addEventListener('pointerup', () => {
-  draggingSpin = false;
-});
+spinBall.addEventListener('pointerup', () => { draggingSpin = false; });
 
 $('btn-spin-reset').addEventListener('click', () => {
   state.spinX = 0;
@@ -517,11 +717,11 @@ $('btn-spin-reset').addEventListener('click', () => {
   spinDot.style.top = '50%';
 });
 
-// Fine Aim Slider & Aim Lock
 $('fine-aim-slider').addEventListener('input', (e) => {
   if (!isLocalPlayersTurn()) return;
   const deg = parseFloat(e.target.value);
   state.aimAngle = state.fineAimBase + (deg * Math.PI) / 180;
+  broadcastAimThrottled();
 });
 
 $('btn-aim-lock').addEventListener('click', () => {
@@ -571,6 +771,10 @@ document.querySelectorAll('#style-selector .style-card, #cal-style-selector .min
 
 document.querySelectorAll('#size-selector .seg-btn, #cal-size-selector .mini-pill').forEach((btn) => {
   btn.addEventListener('click', () => {
+    if (state.mode === 'online' && net.role === 'guest') {
+      showToast('ขนาดโต๊ะถูกควบคุมโดยเครื่อง Host เพื่อให้ตรงกันทั้ง 2 เครื่อง');
+      return;
+    }
     applySize(btn.dataset.size);
     if (state.mode === 'online' && net.role === 'host' && net.connected) {
       net.send('ROOM_CONFIG', { sizeKey: state.sizeKey, themeKey: state.themeKey, redCount: state.redCount });
@@ -578,21 +782,36 @@ document.querySelectorAll('#size-selector .seg-btn, #cal-size-selector .mini-pil
   });
 });
 
+$('cal-dist-slider').addEventListener('input', (e) => {
+  const val = parseFloat(e.target.value);
+  $('cal-dist-val').textContent = `${val.toFixed(1)}ม.`;
+  scene3D.sharedAnchor.distance = val;
+});
+
 $('btn-setup-cam').addEventListener('click', toggleARCamera);
 $('btn-cal-cam').addEventListener('click', toggleARCamera);
 $('btn-hud-ar').addEventListener('click', toggleARCamera);
 $('btn-hud-gyro').addEventListener('click', toggleGyroscope);
 
-// Create Room / Go to AR Calibration
+$('btn-sync-anchor').addEventListener('click', () => {
+  if (net.role === 'host') {
+    lockAnchorAsHost();
+  } else {
+    syncAnchorAsGuest();
+  }
+});
+
 $('btn-create-start').addEventListener('click', async () => {
   sound.unlock();
+  await ensureOrientationPermission();
+  state.hostAnchorLocked = false;
+  state.guestAnchorSynced = false;
+  scene3D.sharedAnchor.locked = false;
   setScreen('calibration');
 
-  // Auto-check WebXR availability
   const xrOk = await scene3D.isWebXRSupported();
   $('btn-cal-webxr').classList.toggle('hidden', !xrOk);
 
-  // Try starting rear camera passthrough automatically if not already active
   if (!scene3D.arActive) {
     const camOk = await scene3D.startCameraPassthrough();
     updateARButtons(camOk);
@@ -606,6 +825,7 @@ $('btn-create-start').addEventListener('click', async () => {
       state.localPlayerIndex = 0;
       $('cal-room-code').textContent = code;
       $('cal-player-status').textContent = 'รอเพื่อนเข้าห้อง (1/2)';
+      updateCalibrationAnchorUI();
       openQRModal();
     } catch (err) {
       $('cal-player-status').textContent = 'สร้างห้องไม่สำเร็จ';
@@ -615,14 +835,18 @@ $('btn-create-start').addEventListener('click', async () => {
     net.disconnect();
     $('cal-room-pill').classList.add('hidden');
     $('cal-player-status').textContent = `พร้อมวางโต๊ะ ${TABLE_SIZES[state.sizeKey].label}`;
+    updateCalibrationAnchorUI();
   }
 });
 
-// Join Existing Room
 async function handleJoinRoom(code) {
   if (!code) return;
   sound.unlock();
+  await ensureOrientationPermission();
   state.mode = 'online';
+  state.hostAnchorLocked = false;
+  state.guestAnchorSynced = false;
+  scene3D.sharedAnchor.locked = false;
   setScreen('calibration');
   $('cal-room-pill').classList.remove('hidden');
   $('cal-room-code').textContent = code.toUpperCase();
@@ -637,6 +861,7 @@ async function handleJoinRoom(code) {
     const joinedCode = await net.joinRoom(code);
     $('cal-room-code').textContent = joinedCode;
     $('cal-player-status').textContent = 'เชื่อมต่อ 2/2 เครื่องแล้ว';
+    updateCalibrationAnchorUI();
   } catch (err) {
     $('cal-player-status').textContent = 'เข้าห้องไม่สำเร็จ';
     showToast(err.message, 4000);
@@ -653,13 +878,26 @@ $('btn-cal-back').addEventListener('click', () => {
 });
 
 $('btn-rotate-90').addEventListener('click', () => {
+  if (state.mode === 'online' && net.role === 'guest') {
+    showToast('การหมุนโต๊ะถูกควบคุมโดยเครื่อง Host เพื่อให้ทิศตรงกันทั้ง 2 เครื่อง');
+    return;
+  }
   scene3D.tablePose.rotY += Math.PI / 2;
+  scene3D.sharedAnchor.rotY = scene3D.tablePose.rotY;
   scene3D.applyTablePose();
+  if (state.mode === 'online' && net.role === 'host' && net.connected && state.hostAnchorLocked) {
+    net.send('ANCHOR_LOCK', {
+      ...scene3D.sharedAnchor,
+      sizeKey: state.sizeKey,
+      themeKey: state.themeKey,
+      redCount: state.redCount,
+    });
+  }
 });
 
 $('btn-cal-webxr').addEventListener('click', async () => {
   const ok = await scene3D.startWebXR($('ui-root'));
-  if (!ok) showToast('อุปกรณ์นี้ไม่รองรับ WebXR (ใช้โหมดกล้อง AR ปกติแทนได้)');
+  if (!ok) showToast('อุปกรณ์นี้ไม่รองรับ WebXR (ใช้โหมดกล้อง AR ล็อกเข็มทิศแทนได้)');
 });
 
 $('btn-copy-link').addEventListener('click', copyInviteLink);
@@ -667,39 +905,46 @@ $('btn-qr-copy').addEventListener('click', copyInviteLink);
 $('btn-show-qr').addEventListener('click', openQRModal);
 $('btn-qr-close').addEventListener('click', () => $('modal-qr').classList.add('hidden'));
 
-$('btn-lock-play').addEventListener('click', () => {
+$('btn-lock-play').addEventListener('click', async () => {
+  await ensureOrientationPermission();
+
+  // Auto-lock anchor if not yet locked
+  if (!scene3D.sharedAnchor.locked) {
+    const headingDeg = state.compassHeading ?? 0;
+    const distance = parseFloat($('cal-dist-slider').value) || 2.3;
+    scene3D.applySharedAnchor({
+      headingDeg,
+      rotY: scene3D.tablePose.rotY,
+      distance,
+    });
+    if (state.mode === 'online' && net.role === 'host') {
+      state.hostAnchorLocked = true;
+    }
+  }
+
   if (state.mode === 'online' && net.role === 'host' && net.connected) {
-    net.send('START_MATCH', {});
+    net.send('START_MATCH', {
+      ...scene3D.sharedAnchor,
+      sizeKey: state.sizeKey,
+      themeKey: state.themeKey,
+      redCount: state.redCount,
+    });
   }
   initNewFrame();
   setScreen('game');
 });
 
-// In-Game HUD buttons
 $('btn-strike').addEventListener('click', () => {
   if (!isLocalPlayersTurn()) return;
   executeShot(state.aimAngle, state.power, state.spinX, state.spinY, false);
 });
 
-$('btn-hud-menu').addEventListener('click', () => {
-  setScreen('setup');
-});
-
-$('btn-hud-cal').addEventListener('click', () => {
-  setScreen('calibration');
-});
-
-const CAM_VIEWS = [
-  { key: 'cue', label: '👁 มุมแทง' },
-  { key: 'top', label: '👁 มุมสูง' },
-  { key: 'orbit', label: '👁 เดินรอบโต๊ะ' },
-];
-let camViewIdx = 0;
+$('btn-hud-menu').addEventListener('click', () => setScreen('setup'));
+$('btn-hud-cal').addEventListener('click', () => setScreen('calibration'));
 
 $('btn-hud-camview').addEventListener('click', () => {
   camViewIdx = (camViewIdx + 1) % CAM_VIEWS.length;
-  scene3D.cameraMode = CAM_VIEWS[camViewIdx].key;
-  $('btn-hud-camview').textContent = CAM_VIEWS[camViewIdx].label;
+  setCameraViewByKey(CAM_VIEWS[camViewIdx].key);
 });
 
 let isMuted = false;
@@ -731,7 +976,6 @@ scene3D.renderer.setAnimationLoop(() => {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
-  // Gentle showcase rotation on Setup screen
   if (state.screen === 'setup' && !draggingCanvas) {
     scene3D.orbitYaw += dt * 0.14;
   }
@@ -744,9 +988,14 @@ scene3D.renderer.setAnimationLoop(() => {
     }
   }
 
-  const showAim = state.screen === 'game' && !state.isMoving && !rules.frameOver && isLocalPlayersTurn();
-  const guideData = showAim ? physics.computeAimGuide(state.balls, state.aimAngle) : null;
-  scene3D.updateAimAndCue(state.balls, state.aimAngle, state.power, guideData, showAim);
+  // Show cue stick during both local turn AND remote opponent's turn in 2-Device AR!
+  const showCue =
+    state.screen === 'game' &&
+    !state.isMoving &&
+    !rules.frameOver &&
+    (isLocalPlayersTurn() || state.mode === 'online');
+  const guideData = showCue ? physics.computeAimGuide(state.balls, state.aimAngle) : null;
+  scene3D.updateAimAndCue(state.balls, state.aimAngle, state.power, guideData, showCue);
 
   scene3D.updateCamera(state.balls, state.aimAngle, dt);
   scene3D.render();
@@ -761,7 +1010,6 @@ state.balls = createInitialBalls(state.sizeKey, state.redCount);
 scene3D.syncBalls(state.balls);
 setScreen('setup');
 
-// Auto-join if opened via invite link (?join=SNK-XXXX)
 const urlJoin = new URLSearchParams(window.location.search).get('join');
 if (urlJoin) {
   $('input-join-code').value = urlJoin;
