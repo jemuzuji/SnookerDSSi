@@ -12,6 +12,12 @@ export class SnookerScene {
     this.arActive = false;
     this.worldLocked = false;
     this.webXRSession = null;
+    this.xrHitTestSource = null;
+    this.xrHitTestRequested = false;
+    this.xrPlaced = false;
+    this.xrHasHit = false;
+    this.xrLastHitPos = new THREE.Vector3(0, 0, -2.3);
+    this._onXRHitChange = null;
     this.mediaStream = null;
 
     // Shared AR World Anchor (identical physical position & heading on both phones)
@@ -150,6 +156,23 @@ export class SnookerScene {
     this.tableRoot.add(this.arGridGroup);
     this.tableRoot.add(this.guideGroup);
     this.tableRoot.add(this.cueGroup);
+
+    // WebXR Real-World Floor Hit-Test Reticle
+    this.xrReticle = new THREE.Group();
+    const retRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.14, 0.20, 36),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+    );
+    retRing.rotation.x = -Math.PI / 2;
+    const retDot = new THREE.Mesh(
+      new THREE.CircleGeometry(0.035, 20),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide })
+    );
+    retDot.rotation.x = -Math.PI / 2;
+    retDot.position.y = 0.002;
+    this.xrReticle.add(retRing, retDot);
+    this.xrReticle.visible = false;
+    this.scene.add(this.xrReticle);
 
     this.ballMeshes = new Map();
   }
@@ -701,10 +724,18 @@ export class SnookerScene {
 
   /**
    * Computes cue aim angle pointing from the player's physical standing spot through the cue ball.
+   * In WebXR, uses the exact 6DoF ARCore/ARKit camera world position transformed into table space!
    */
   getStandingAimAngle(balls) {
     const cue = balls.find((b) => b.id === 'cue');
     if (!cue || cue.potted) return 0;
+    if (this.webXRSession) {
+      const xrCam = this.renderer.xr.getCamera();
+      const camPos = new THREE.Vector3();
+      xrCam.getWorldPosition(camPos);
+      this.tableRoot.worldToLocal(camPos);
+      return Math.atan2(cue.x - camPos.x, -(cue.z - camPos.z));
+    }
     const dx = cue.x - this.playerWalkPos.x;
     const dz = cue.z - this.playerWalkPos.z;
     return Math.atan2(dx, -dz);
@@ -756,27 +787,48 @@ export class SnookerScene {
     }
   }
 
-  async startWebXR(domOverlayRoot) {
+  async startWebXR(domOverlayRoot, onHitStatusChange = null) {
     if (!navigator.xr) return false;
     try {
       const session = await navigator.xr.requestSession('immersive-ar', {
-        requiredFeatures: ['local-floor'],
-        optionalFeatures: ['hit-test', 'dom-overlay'],
+        requiredFeatures: ['hit-test'],
+        optionalFeatures: ['dom-overlay', 'local-floor', 'anchors'],
         domOverlay: domOverlayRoot ? { root: domOverlayRoot } : undefined,
       });
       this.stopCameraPassthrough();
       this.webXRSession = session;
+      this.xrHitTestSource = null;
+      this.xrHitTestRequested = false;
+      this.xrPlaced = false;
+      this.xrHasHit = false;
+      this._onXRHitChange = onHitStatusChange;
+
       this.studioFloor.visible = false;
       this.renderer.setClearColor(0x000000, 0);
-      this.renderer.xr.setReferenceSpaceType('local-floor');
-      await this.renderer.xr.setSession(session);
+
+      try {
+        this.renderer.xr.setReferenceSpaceType('local-floor');
+        await this.renderer.xr.setSession(session);
+      } catch {
+        this.renderer.xr.setReferenceSpaceType('local');
+        await this.renderer.xr.setSession(session);
+      }
+
       this.tablePose.x = 0;
       this.tablePose.y = 0;
       this.tablePose.z = -(this.sharedAnchor.distance || 2.3);
       this.applyTablePose();
+      this.setCalibrationVisible(true);
 
       session.addEventListener('end', () => {
         this.webXRSession = null;
+        this.xrHitTestSource = null;
+        this.xrHitTestRequested = false;
+        this.xrPlaced = false;
+        this.xrHasHit = false;
+        this.xrReticle.visible = false;
+        this.tablePose.x = 0;
+        this.tablePose.y = 0;
         this.tablePose.z = 0;
         this.applyTablePose();
       });
@@ -785,6 +837,88 @@ export class SnookerScene {
       console.warn('WebXR AR start failed:', err);
       return false;
     }
+  }
+
+  /**
+   * Runs every XR frame to perform real-world floor hit-testing before the table is locked.
+   */
+  updateWebXR(frame) {
+    if (!this.webXRSession || !frame) return;
+
+    const session = this.renderer.xr.getSession();
+    if (!session) return;
+
+    if (!this.xrHitTestRequested) {
+      this.xrHitTestRequested = true;
+      session.requestReferenceSpace('viewer').then((viewerSpace) => {
+        session.requestHitTestSource({ space: viewerSpace }).then((source) => {
+          this.xrHitTestSource = source;
+        }).catch(() => {});
+      }).catch(() => {});
+    }
+
+    if (!this.xrPlaced && this.xrHitTestSource) {
+      const refSpace = this.renderer.xr.getReferenceSpace();
+      if (!refSpace) return;
+      const results = frame.getHitTestResults(this.xrHitTestSource);
+      if (results.length > 0) {
+        const pose = results[0].getPose(refSpace);
+        if (pose) {
+          const p = pose.transform.position;
+          this.xrLastHitPos.set(p.x, p.y, p.z);
+          this.xrReticle.visible = true;
+          this.xrReticle.position.set(p.x, p.y + 0.005, p.z);
+
+          // Snap 1:1 table preview directly onto the real scanned floor plane
+          this.tablePose.x = p.x;
+          this.tablePose.y = p.y;
+          this.tablePose.z = p.z;
+          this.applyTablePose();
+
+          if (!this.xrHasHit) {
+            this.xrHasHit = true;
+            if (this._onXRHitChange) this._onXRHitChange(true);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Permanently anchors the 1:1 snooker table at the scanned floor coordinates in WebXR 6DoF space.
+   */
+  lockWebXRTable() {
+    if (!this.webXRSession) return;
+    this.xrPlaced = true;
+    this.xrReticle.visible = false;
+    this.sharedAnchor.locked = true;
+    this.worldLocked = true;
+    this.setCalibrationVisible(false);
+
+    if (!this.xrHasHit) {
+      const xrCam = this.renderer.xr.getCamera();
+      const pos = new THREE.Vector3();
+      const dir = new THREE.Vector3(0, 0, -1);
+      xrCam.getWorldPosition(pos);
+      dir.applyQuaternion(xrCam.quaternion);
+      dir.y = 0;
+      if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+      dir.normalize();
+      const dist = this.sharedAnchor.distance || 2.3;
+      this.tablePose.x = pos.x + dir.x * dist;
+      this.tablePose.y = 0;
+      this.tablePose.z = pos.z + dir.z * dist;
+      this.applyTablePose();
+    }
+  }
+
+  /**
+   * Allows re-scanning the floor to move the WebXR table to a new location.
+   */
+  unlockWebXRTable() {
+    if (!this.webXRSession) return;
+    this.xrPlaced = false;
+    this.setCalibrationVisible(true);
   }
 
   /**

@@ -61,8 +61,8 @@ function showToast(msg, duration = 2600) {
 function setAimingMode(active) {
   state.isAiming = active && isLocalPlayersTurn();
   if (state.isAiming) {
-    // Start cue aim from where the player walked to
-    if (scene3D.deviceOrient.hasGyro) {
+    // Snap cue aim directly from player's physical standing spot (WebXR 6DoF or Gyro)
+    if (scene3D.webXRSession || scene3D.deviceOrient.hasGyro) {
       state.aimAngle = scene3D.getStandingAimAngle(state.balls);
       state.fineAimBase = state.aimAngle;
       $('fine-aim-slider').value = 0;
@@ -81,6 +81,8 @@ function updateAimUI() {
   $('aim-right-controls').classList.toggle('hidden', !aiming);
   $('walk-bottom-bar').classList.toggle('hidden', aiming);
   $('btn-enter-aim').classList.toggle('hidden', !myTurn || aiming);
+  // Hide manual walk reset button when native 6DoF WebXR is tracking automatically
+  $('btn-reset-walk').classList.toggle('hidden', Boolean(scene3D.webXRSession));
 }
 
 function setScreen(name) {
@@ -97,6 +99,7 @@ function setScreen(name) {
     state.isAiming = false;
     scene3D.cameraMode = 'calibration';
     scene3D.setCalibrationVisible(true);
+    if (scene3D.webXRSession) scene3D.unlockWebXRTable();
     updateCalibrationAnchorUI();
   } else {
     scene3D.setCalibrationVisible(false);
@@ -826,8 +829,13 @@ $('btn-create-start').addEventListener('click', async () => {
 
   const xrOk = await scene3D.isWebXRSupported();
   $('btn-cal-webxr').classList.toggle('hidden', !xrOk);
+  if (xrOk) {
+    $('cal-instruction').textContent = 'กดปุ่ม "🥽 สแกนพื้น WebXR" ด้านบนขวา แล้วส่องพื้นห้องเพื่อให้โต๊ะปักติดพื้นจริง 100%';
+  } else {
+    $('cal-instruction').textContent = 'เบราว์เซอร์นี้ไม่รองรับ WebXR สแกนพื้นจริง (บน iPhone เปิดผ่านแอป WebXR Viewer หรือ Android Chrome เพื่อล็อกโต๊ะนิ่ง 100%)';
+  }
 
-  if (!scene3D.arActive) {
+  if (!scene3D.arActive && !scene3D.webXRSession) {
     const camOk = await scene3D.startCameraPassthrough();
     updateARButtons(camOk);
   }
@@ -867,7 +875,10 @@ async function handleJoinRoom(code) {
   $('cal-room-code').textContent = code.toUpperCase();
   $('cal-player-status').textContent = 'กำลังเชื่อมต่อห้อง...';
 
-  if (!scene3D.arActive) {
+  const xrOk = await scene3D.isWebXRSupported();
+  $('btn-cal-webxr').classList.toggle('hidden', !xrOk);
+
+  if (!scene3D.arActive && !scene3D.webXRSession) {
     const camOk = await scene3D.startCameraPassthrough();
     updateARButtons(camOk);
   }
@@ -911,8 +922,22 @@ $('btn-rotate-90').addEventListener('click', () => {
 });
 
 $('btn-cal-webxr').addEventListener('click', async () => {
-  const ok = await scene3D.startWebXR($('ui-root'));
-  if (!ok) showToast('อุปกรณ์นี้ไม่รองรับ WebXR (ใช้โหมดกล้อง AR ล็อกเข็มทิศแทนได้)');
+  $('cal-player-status').textContent = 'กำลังเปิด WebXR สแกนพื้น...';
+  const ok = await scene3D.startWebXR($('ui-root'), (hasHit) => {
+    if (hasHit) {
+      $('cal-player-status').textContent = '✅ เจอพื้นแล้ว! กดล็อกโต๊ะได้เลย';
+      $('cal-instruction').textContent = 'โต๊ะวางบนพื้นจริงแล้ว! เล็งตำแหน่งที่ต้องการแล้วกด "🔒 ล็อกโต๊ะ & เริ่มเล่น"';
+    }
+  });
+  if (ok) {
+    $('cal-player-status').textContent = 'ส่องกล้องลงพื้นห้องช้าๆ...';
+    $('cal-instruction').textContent = 'ส่องกล้องไปที่พื้นห้องช้าๆ จนวงกลมสีฟ้าและโต๊ะปรากฏบนพื้น แล้วกด "🔒 ล็อกโต๊ะ & เริ่มเล่น"';
+    $('ar-reticle').classList.add('hidden');
+    showToast('เปิด WebXR สแกนพื้นแล้ว — ส่องกล้องไปที่พื้นห้องได้เลย!', 3200);
+  } else {
+    $('cal-player-status').textContent = 'WebXR ไม่รองรับบนเบราว์เซอร์นี้';
+    showToast('เปิด WebXR ไม่ได้ (ใช้ Android Chrome หรือแอป WebXR Viewer บน iPhone)', 3800);
+  }
 });
 
 $('btn-copy-link').addEventListener('click', copyInviteLink);
@@ -923,8 +948,12 @@ $('btn-qr-close').addEventListener('click', () => $('modal-qr').classList.add('h
 $('btn-lock-play').addEventListener('click', async () => {
   await ensureOrientationPermission();
 
-  // Auto-lock anchor if not yet locked
-  if (!scene3D.sharedAnchor.locked) {
+  if (scene3D.webXRSession) {
+    scene3D.lockWebXRTable();
+    if (state.mode === 'online' && net.role === 'host') {
+      state.hostAnchorLocked = true;
+    }
+  } else if (!scene3D.sharedAnchor.locked) {
     const headingDeg = state.compassHeading ?? 0;
     const distance = parseFloat($('cal-dist-slider').value) || 2.3;
     scene3D.applySharedAnchor({
@@ -997,10 +1026,14 @@ $('btn-back-lobby').addEventListener('click', () => {
 // =========================================================
 let lastTime = performance.now();
 
-scene3D.renderer.setAnimationLoop(() => {
+scene3D.renderer.setAnimationLoop((timestamp, frame) => {
   const now = performance.now();
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
+
+  if (frame) {
+    scene3D.updateWebXR(frame);
+  }
 
   if (state.screen === 'setup' && !draggingCanvas) {
     scene3D.orbitYaw += dt * 0.14;
@@ -1014,12 +1047,12 @@ scene3D.renderer.setAnimationLoop(() => {
     }
   }
 
-  // Show cue stick during both local turn AND remote opponent's turn in 2-Device AR!
+  // Show cue stick during aiming mode or opponent's turn in 2-Device AR
   const showCue =
     state.screen === 'game' &&
     !state.isMoving &&
     !rules.frameOver &&
-    (isLocalPlayersTurn() || state.mode === 'online');
+    (state.isAiming || (state.mode === 'online' && !isLocalPlayersTurn()));
   const guideData = showCue ? physics.computeAimGuide(state.balls, state.aimAngle) : null;
   scene3D.updateAimAndCue(state.balls, state.aimAngle, state.power, guideData, showCue, state.spinX, state.spinY);
 
