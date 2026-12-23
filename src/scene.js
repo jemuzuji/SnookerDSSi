@@ -8,7 +8,7 @@ export class SnookerScene {
 
     this.sizeKey = '12ft';
     this.themeKey = 'mahogany';
-    this.cameraMode = 'cue'; // 'world-lock' | 'cue' | 'top' | 'orbit' | 'calibration'
+    this.cameraMode = 'world-lock'; // 'setup' | 'calibration' | 'world-lock'
     this.arActive = false;
     this.worldLocked = false;
     this.webXRSession = null;
@@ -22,20 +22,32 @@ export class SnookerScene {
       locked: false,
     };
 
-    // Live phone orientation + physical walking position (Sensor-Fusion 6DoF on iPhone & Android)
+    // Live 60fps Gyroscope + Compass orientation (Zero-Lag Quaternion World-Lock)
     this.deviceOrient = {
-      headingDeg: null,
-      beta: 65,
+      alpha: 0,
+      beta: 75,
       gamma: 0,
-      smoothHeading: null,
-      smoothPitch: 0.48,
-      hasData: false,
+      screenAngle: 0,
+      headingDeg: null,
+      hasGyro: false,
+      yawOffsetRad: 0,
     };
     this.playerWalkPos = {
       x: 0,
-      y: 1.52, // Standing eye height (meters); lowers when tilting/crouching
-      z: 2.3,  // Starts behind Baulk end
+      y: 1.52,
+      z: 2.3,
     };
+    this._camPosSmooth = new THREE.Vector3(0, 1.52, 2.3);
+
+    // Reusable math objects for zero-GC 60fps quaternion tracking
+    this._zee = new THREE.Vector3(0, 0, 1);
+    this._upY = new THREE.Vector3(0, 1, 0);
+    this._fwd = new THREE.Vector3();
+    this._euler = new THREE.Euler();
+    this._q0 = new THREE.Quaternion();
+    this._q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)); // -PI/2 around X
+    this._qDevice = new THREE.Quaternion();
+    this._qYawOffset = new THREE.Quaternion();
 
     // Calibration / AR table offset (in meters, 1:1 real scale)
     this.tablePose = {
@@ -67,8 +79,9 @@ export class SnookerScene {
   _initRenderer() {
     this.scene = new THREE.Scene();
 
+    const isPortrait = window.innerHeight >= window.innerWidth;
     this.camera = new THREE.PerspectiveCamera(
-      52,
+      isPortrait ? 62 : 48,
       window.innerWidth / window.innerHeight,
       0.05,
       50
@@ -142,6 +155,8 @@ export class SnookerScene {
   }
 
   onResize() {
+    const isPortrait = window.innerHeight >= window.innerWidth;
+    this.camera.fov = isPortrait ? 62 : 48;
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
@@ -550,32 +565,74 @@ export class SnookerScene {
   }
 
   /**
-   * Updates live compass heading & phone tilt for World-Locked Shared AR.
+   * Updates live 60fps gyroscope & compass orientation for Zero-Lag World-Locked AR.
    */
-  setDeviceOrientation(headingDeg, beta, gamma) {
+  setDeviceOrientation(alpha, beta, gamma, headingDeg, screenAngle = 0) {
+    if (alpha !== null && beta !== null && gamma !== null) {
+      this.deviceOrient.alpha = alpha;
+      this.deviceOrient.beta = beta;
+      this.deviceOrient.gamma = gamma;
+      this.deviceOrient.screenAngle = screenAngle || 0;
+      this.deviceOrient.hasGyro = true;
+    }
     if (headingDeg !== null && !Number.isNaN(headingDeg)) {
       this.deviceOrient.headingDeg = headingDeg;
-      if (this.deviceOrient.smoothHeading === null) {
-        this.deviceOrient.smoothHeading = headingDeg;
-      } else {
-        const diff = ((headingDeg - this.deviceOrient.smoothHeading + 540) % 360) - 180;
-        this.deviceOrient.smoothHeading = (this.deviceOrient.smoothHeading + diff * 0.22 + 360) % 360;
-      }
-      this.deviceOrient.hasData = true;
     }
-    if (beta !== null && !Number.isNaN(beta)) {
-      this.deviceOrient.beta = beta;
-      const clampedBeta = Math.max(15, Math.min(88, beta));
-      const targetPitch = ((90 - clampedBeta) / 75) * 0.85 + 0.16;
-      this.deviceOrient.smoothPitch += (targetPitch - this.deviceOrient.smoothPitch) * 0.18;
-    }
-    if (gamma !== null && !Number.isNaN(gamma)) {
-      this.deviceOrient.gamma = gamma;
+    if (this.pendingYawCalibration && this.deviceOrient.hasGyro) {
+      this.pendingYawCalibration = false;
+      this._calibrateYawOffset();
+      this.resetWalkPosition();
     }
   }
 
+  _calibrateYawOffset() {
+    if (!this.deviceOrient.hasGyro) return;
+    this.deviceOrient.yawOffsetRad = 0;
+    const rawFwd = this._getHorizontalForwardXZ();
+    const rawYaw = Math.atan2(-rawFwd.x, -rawFwd.z);
+
+    let desiredYaw = 0;
+    if (this.deviceOrient.headingDeg !== null && typeof this.sharedAnchor.headingDeg === 'number') {
+      const deltaDeg = ((this.deviceOrient.headingDeg - this.sharedAnchor.headingDeg + 540) % 360) - 180;
+      desiredYaw = -THREE.MathUtils.degToRad(deltaDeg);
+    }
+    this.deviceOrient.yawOffsetRad = desiredYaw - rawYaw;
+  }
+
   /**
-   * Locks the 3D table to a shared real-world compass heading & distance on BOTH devices.
+   * Computes the exact 3D camera quaternion from raw device gyroscope (YXZ Euler + screen orientation)
+   * with zero lag in both Portrait and Landscape modes.
+   */
+  _computeDeviceQuaternion(targetQuat) {
+    const alpha = THREE.MathUtils.degToRad(this.deviceOrient.alpha || 0);
+    const beta = THREE.MathUtils.degToRad(this.deviceOrient.beta || 0);
+    const gamma = THREE.MathUtils.degToRad(this.deviceOrient.gamma || 0);
+    const orient = THREE.MathUtils.degToRad(this.deviceOrient.screenAngle || 0);
+
+    this._euler.set(beta, alpha, -gamma, 'YXZ');
+    this._qDevice.setFromEuler(this._euler);
+    this._qDevice.multiply(this._q1);
+    this._qDevice.multiply(this._q0.setFromAxisAngle(this._zee, -orient));
+
+    this._qYawOffset.setFromAxisAngle(this._upY, this.deviceOrient.yawOffsetRad);
+    targetQuat.copy(this._qYawOffset).multiply(this._qDevice);
+  }
+
+  /**
+   * Returns the player's current horizontal forward unit vector (x, z) in table world space.
+   */
+  _getHorizontalForwardXZ() {
+    if (!this.deviceOrient.hasGyro) return { x: 0, z: -1 };
+    const q = new THREE.Quaternion();
+    this._computeDeviceQuaternion(q);
+    this._fwd.set(0, 0, -1).applyQuaternion(q);
+    const len = Math.hypot(this._fwd.x, this._fwd.z) || 1;
+    return { x: this._fwd.x / len, z: this._fwd.z / len };
+  }
+
+  /**
+   * Locks the 3D table in real-world space so it NEVER follows the phone.
+   * Aligns both Host and Guest to the exact same compass heading when in 2-device mode.
    */
   applySharedAnchor(anchor) {
     this.sharedAnchor = { ...this.sharedAnchor, ...anchor, locked: true };
@@ -585,7 +642,15 @@ export class SnookerScene {
     this.tablePose.y = 0;
     this.tablePose.z = 0;
     this.applyTablePose();
-    this.resetWalkPosition();
+
+    if (this.deviceOrient.hasGyro) {
+      this.pendingYawCalibration = false;
+      this._calibrateYawOffset();
+      this.resetWalkPosition();
+    } else {
+      // Wait for first iOS Safari deviceorientation event after permission grant
+      this.pendingYawCalibration = true;
+    }
   }
 
   /**
@@ -594,30 +659,23 @@ export class SnookerScene {
    */
   resetWalkPosition() {
     const dist = this.sharedAnchor.distance || 2.3;
-    let relYawRad = 0;
-    if (this.deviceOrient.hasData && this.deviceOrient.smoothHeading !== null) {
-      const deltaDeg = ((this.deviceOrient.smoothHeading - this.sharedAnchor.headingDeg + 540) % 360) - 180;
-      relYawRad = (deltaDeg * Math.PI) / 180;
-    }
-    this.playerWalkPos.x = -Math.sin(relYawRad) * dist;
+    const fwd = this._getHorizontalForwardXZ();
+    this.playerWalkPos.x = -fwd.x * dist;
     this.playerWalkPos.y = 1.52;
-    this.playerWalkPos.z = Math.cos(relYawRad) * dist;
+    this.playerWalkPos.z = -fwd.z * dist;
+    this._camPosSmooth.set(this.playerWalkPos.x, this.playerWalkPos.y, this.playerWalkPos.z);
   }
 
   /**
-   * Advances player's 3D room position by one physical step along their current compass heading.
+   * Advances player's 3D room position by one physical step along their real looking direction.
    * Keeps player outside the solid table footprint and within reasonable room bounds.
    */
   recordPhysicalStep(stepMeters = 0.55) {
     if (!this.sharedAnchor.locked) return;
-    let relYawRad = 0;
-    if (this.deviceOrient.hasData && this.deviceOrient.smoothHeading !== null) {
-      const deltaDeg = ((this.deviceOrient.smoothHeading - this.sharedAnchor.headingDeg + 540) % 360) - 180;
-      relYawRad = (deltaDeg * Math.PI) / 180;
-    }
+    const fwd = this._getHorizontalForwardXZ();
 
-    const nextX = this.playerWalkPos.x + Math.sin(relYawRad) * stepMeters;
-    const nextZ = this.playerWalkPos.z - Math.cos(relYawRad) * stepMeters;
+    const nextX = this.playerWalkPos.x + fwd.x * stepMeters;
+    const nextZ = this.playerWalkPos.z + fwd.z * stepMeters;
 
     const spec = TABLE_SIZES[this.sizeKey] || TABLE_SIZES['12ft'];
     const minHalfX = spec.outerWidth / 2 + 0.34;
@@ -730,97 +788,54 @@ export class SnookerScene {
   }
 
   /**
-   * Positions camera for World-Locked Walk-Around AR, Cue View, Top View, Calibration, or Orbit.
+   * Updates camera:
+   * - 'world-lock' (In-Game): Zero-Lag 60fps Quaternion World-Lock — table stays glued in real space!
+   * - 'calibration': Locked immediately once anchor is set, or previews table in front of phone.
+   * - 'setup': Gentle 3D preview turntable.
    */
   updateCamera(balls, aimAngle, dt = 0.016) {
     if (this.webXRSession) return;
 
     const spec = TABLE_SIZES[this.sizeKey] || TABLE_SIZES['12ft'];
     const H = spec.height;
-    const cue = balls.find((b) => b.id === 'cue');
-    const lerpFactor = Math.min(1, dt * 8);
 
-    const targetPos = new THREE.Vector3();
-    const lookTarget = new THREE.Vector3();
+    if (this.cameraMode === 'world-lock' || (this.cameraMode === 'calibration' && this.sharedAnchor.locked)) {
+      if (this.deviceOrient.hasGyro) {
+        // ZERO-LAG direct gyroscope quaternion: turning/tilting phone leaves the 3D table dead-still in real space!
+        this._computeDeviceQuaternion(this.camera.quaternion);
 
-    if (this.cameraMode === 'world-lock' && this.sharedAnchor.locked) {
-      if (this.deviceOrient.hasData && this.deviceOrient.smoothHeading !== null) {
-        // True Markerless 6DoF Sensor-Fusion Walk-Around:
-        // Camera sits at player's walked (x, y, z) and looks along their real compass & phone tilt!
-        const deltaDeg = ((this.deviceOrient.smoothHeading - this.sharedAnchor.headingDeg + 540) % 360) - 180;
-        const relYawRad = (deltaDeg * Math.PI) / 180;
-
-        // Smooth crouch/sighting height when user leans down or tilts phone low
-        const clampedBeta = Math.max(20, Math.min(115, this.deviceOrient.beta ?? 72));
-        const crouchRatio = Math.max(0, Math.min(1, (clampedBeta - 38) / 42));
-        const eyeY = H + 0.30 + crouchRatio * (1.52 - (H + 0.30));
-
-        // Pitch relative to horizon (beta = 90 is level; beta < 90 tilts down toward the table)
-        const pitchRad = ((clampedBeta - 90) * Math.PI) / 180;
-
-        targetPos.set(this.playerWalkPos.x, eyeY, this.playerWalkPos.z);
-
-        const lookDist = 2.0;
-        const cosP = Math.cos(pitchRad);
-        lookTarget.set(
-          targetPos.x + Math.sin(relYawRad) * cosP * lookDist,
-          targetPos.y + Math.sin(pitchRad) * lookDist,
-          targetPos.z - Math.cos(relYawRad) * cosP * lookDist
-        );
+        // Smoothly interpolate only the player's walked (x, z) position
+        const stepLerp = Math.min(1, dt * 7);
+        this._camPosSmooth.x += (this.playerWalkPos.x - this._camPosSmooth.x) * stepLerp;
+        this._camPosSmooth.y += (this.playerWalkPos.y - this._camPosSmooth.y) * stepLerp;
+        this._camPosSmooth.z += (this.playerWalkPos.z - this._camPosSmooth.z) * stepLerp;
+        this.camera.position.copy(this._camPosSmooth);
       } else {
-        // Fallback for desktop / devices without compass sensor
-        const yaw = this.orbitYaw;
-        const pitch = 0.42;
+        // Desktop browser fallback (no phone gyroscope sensor)
         const d = this.sharedAnchor.distance || 2.3;
-        targetPos.set(
-          Math.sin(yaw) * Math.cos(pitch) * d,
-          H + Math.sin(pitch) * d,
-          Math.cos(yaw) * Math.cos(pitch) * d
-        );
-        lookTarget.set(0, H, 0);
+        this.camera.position.set(0, H + 0.72, d);
+        this.camera.lookAt(0, H, 0);
       }
-    } else if (this.cameraMode === 'calibration') {
-      const dist = this.sharedAnchor.distance || spec.outerLength * 1.05;
-      let yaw = this.orbitYaw;
-      if (this.sharedAnchor.locked && this.deviceOrient.hasData && this.deviceOrient.smoothHeading !== null) {
-        const deltaDeg = ((this.deviceOrient.smoothHeading - this.sharedAnchor.headingDeg + 540) % 360) - 180;
-        yaw = (deltaDeg * Math.PI) / 180;
-      }
-      targetPos.set(
-        Math.sin(yaw) * dist,
-        H + 1.25,
-        Math.cos(yaw) * dist
-      );
-      lookTarget.set(0, H * 0.78, 0);
-    } else if (this.cameraMode === 'top') {
-      targetPos.set(0, H + spec.outerLength * 1.25, 0.01);
-      lookTarget.set(0, H, 0);
-    } else if (this.cameraMode === 'orbit') {
-      const yaw = this.orbitYaw + this.gyroOffsetYaw;
-      const pitch = Math.max(0.18, Math.min(1.25, this.orbitPitch + this.gyroOffsetPitch));
-      const d = this.orbitDist;
-      targetPos.set(
-        Math.sin(yaw) * Math.cos(pitch) * d,
-        H + Math.sin(pitch) * d,
-        Math.cos(yaw) * Math.cos(pitch) * d
-      );
-      lookTarget.set(0, H, 0);
-    } else {
-      const cx = cue && !cue.potted ? cue.x : 0;
-      const cz = cue && !cue.potted ? cue.z : spec.playLength * 0.3;
-      const dx = Math.sin(aimAngle);
-      const dz = -Math.cos(aimAngle);
-      const backDist = 1.18;
-      const eyeHeight = H + 0.56 + this.gyroOffsetPitch * 0.45;
-      targetPos.set(cx - dx * backDist, eyeHeight, cz - dz * backDist);
-      lookTarget.set(cx + dx * 1.15, H + 0.02, cz + dz * 1.15);
+      return;
     }
 
-    targetPos.applyMatrix4(this.tableRoot.matrixWorld);
-    lookTarget.applyMatrix4(this.tableRoot.matrixWorld);
+    if (this.cameraMode === 'calibration') {
+      const dist = this.sharedAnchor.distance || spec.outerLength * 1.05;
+      this.camera.position.set(0, H + 0.85, dist);
+      this.camera.lookAt(0, H * 0.78, 0);
+      return;
+    }
 
-    this.camera.position.lerp(targetPos, lerpFactor);
-    this.camera.lookAt(lookTarget);
+    // Setup screen live 3D table preview
+    const yaw = this.orbitYaw;
+    const pitch = Math.max(0.18, Math.min(1.25, this.orbitPitch));
+    const d = this.orbitDist;
+    this.camera.position.set(
+      Math.sin(yaw) * Math.cos(pitch) * d,
+      H + Math.sin(pitch) * d,
+      Math.cos(yaw) * Math.cos(pitch) * d
+    );
+    this.camera.lookAt(0, H, 0);
   }
 
   render() {

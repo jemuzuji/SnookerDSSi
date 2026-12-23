@@ -60,22 +60,6 @@ function showToast(msg, duration = 2600) {
   toastTimer = setTimeout(() => el.classList.remove('show'), duration);
 }
 
-const CAM_VIEWS = [
-  { key: 'world-lock', label: '🔒 ล็อกโต๊ะ AR' },
-  { key: 'cue', label: '👁 มุมแทง' },
-  { key: 'top', label: '👁 มุมสูง' },
-  { key: 'orbit', label: '👁 เดินรอบโต๊ะ' },
-];
-let camViewIdx = 1;
-
-function setCameraViewByKey(key) {
-  const idx = CAM_VIEWS.findIndex((v) => v.key === key);
-  if (idx >= 0) camViewIdx = idx;
-  scene3D.cameraMode = CAM_VIEWS[camViewIdx].key;
-  $('btn-hud-camview').textContent = CAM_VIEWS[camViewIdx].label;
-  $('btn-hud-camview').classList.toggle('active-on', scene3D.cameraMode === 'world-lock');
-}
-
 function setScreen(name) {
   state.screen = name;
   ['setup', 'calibration', 'game'].forEach((s) => {
@@ -83,7 +67,7 @@ function setScreen(name) {
   });
 
   if (name === 'setup') {
-    scene3D.cameraMode = 'orbit';
+    scene3D.cameraMode = 'setup';
     scene3D.setCalibrationVisible(false);
   } else if (name === 'calibration') {
     scene3D.cameraMode = 'calibration';
@@ -91,12 +75,8 @@ function setScreen(name) {
     updateCalibrationAnchorUI();
   } else {
     scene3D.setCalibrationVisible(false);
-    // Automatically use World-Locked AR when table is locked (especially in 2-device mode!)
-    if (scene3D.sharedAnchor.locked) {
-      setCameraViewByKey('world-lock');
-    } else {
-      setCameraViewByKey('cue');
-    }
+    // Gameplay is ALWAYS World-Locked AR (no camera view switching)
+    scene3D.cameraMode = 'world-lock';
   }
 }
 
@@ -392,13 +372,23 @@ function handleDeviceMotionEvent(e) {
 
 window.addEventListener('devicemotion', handleDeviceMotionEvent, true);
 
-function handleDeviceOrientationEvent(e) {
+let hasAbsoluteOrientation = false;
+
+function handleDeviceOrientationEvent(e, isAbsolute = false) {
+  // Prevent Android Chrome from mixing relative deviceorientation & absolute events
+  if (isAbsolute && typeof e.alpha === 'number') {
+    hasAbsoluteOrientation = true;
+  } else if (!isAbsolute && hasAbsoluteOrientation) {
+    return;
+  }
+
+  if (e.alpha == null || e.beta == null || e.gamma == null) return;
+
   // iOS Safari provides true Magnetic North in webkitCompassHeading (0 = North, 90 = East)
   let heading = null;
   if (typeof e.webkitCompassHeading === 'number' && !Number.isNaN(e.webkitCompassHeading)) {
     heading = e.webkitCompassHeading;
-  } else if (typeof e.alpha === 'number' && !Number.isNaN(e.alpha)) {
-    // Android Chrome deviceorientationabsolute / deviceorientation
+  } else if (isAbsolute || e.absolute) {
     heading = (360 - e.alpha) % 360;
   }
 
@@ -408,31 +398,12 @@ function handleDeviceOrientationEvent(e) {
     if (badge) badge.textContent = `🧭 ${Math.round(heading)}°`;
   }
 
-  scene3D.setDeviceOrientation(heading, e.beta ?? null, e.gamma ?? null);
-
-  // Optional Gyro fine-aim assist when user enables Gyro button
-  if (!state.gyroEnabled || e.alpha == null || e.beta == null) return;
-  if (state.gyroBaseAlpha === null) {
-    state.gyroBaseAlpha = e.alpha;
-    state.gyroBaseBeta = e.beta;
-    return;
-  }
-
-  let dAlpha = e.alpha - state.gyroBaseAlpha;
-  if (dAlpha > 180) dAlpha -= 360;
-  if (dAlpha < -180) dAlpha += 360;
-  const dBeta = e.beta - state.gyroBaseBeta;
-
-  if (state.screen === 'game' && isLocalPlayersTurn() && !state.aimLocked) {
-    state.aimAngle -= ((dAlpha * Math.PI) / 180) * 0.08;
-    state.gyroBaseAlpha = e.alpha;
-    broadcastAimThrottled();
-  }
-  scene3D.gyroOffsetPitch = Math.max(-0.25, Math.min(0.25, ((dBeta * Math.PI) / 180) * 0.35));
+  const screenAngle = window.screen?.orientation?.angle ?? window.orientation ?? 0;
+  scene3D.setDeviceOrientation(e.alpha, e.beta, e.gamma, heading, screenAngle);
 }
 
-window.addEventListener('deviceorientationabsolute', handleDeviceOrientationEvent, true);
-window.addEventListener('deviceorientation', handleDeviceOrientationEvent, true);
+window.addEventListener('deviceorientationabsolute', (e) => handleDeviceOrientationEvent(e, true), true);
+window.addEventListener('deviceorientation', (e) => handleDeviceOrientationEvent(e, false), true);
 
 async function toggleARCamera() {
   if (scene3D.arActive) {
@@ -454,29 +425,6 @@ function updateARButtons(active) {
   $('btn-setup-cam').textContent = active ? '📷 ปิดกล้อง AR' : '📷 เปิดกล้อง AR';
   $('btn-cal-cam').classList.toggle('active-on', active);
   $('btn-hud-ar').classList.toggle('active-on', active);
-}
-
-async function toggleGyroscope() {
-  if (state.gyroEnabled) {
-    state.gyroEnabled = false;
-    scene3D.gyroOffsetYaw = 0;
-    scene3D.gyroOffsetPitch = 0;
-    $('btn-hud-gyro').classList.remove('active-on');
-    showToast('ปิดการเล็งด้วย Gyroscope');
-    return;
-  }
-
-  const ok = await ensureOrientationPermission();
-  if (!ok) {
-    showToast('ไม่ได้รับอนุญาตให้ใช้เซ็นเซอร์ Gyroscope / เข็มทิศ');
-    return;
-  }
-
-  state.gyroEnabled = true;
-  state.gyroBaseAlpha = null;
-  state.gyroBaseBeta = null;
-  $('btn-hud-gyro').classList.add('active-on');
-  showToast('เปิด Gyroscope แล้ว — ขยับมือถือช่วยเล็งได้เลย');
 }
 
 // =========================================================
@@ -677,7 +625,7 @@ window.addEventListener('pointermove', (e) => {
   lastPtrX = e.clientX;
   lastPtrY = e.clientY;
 
-  if (state.screen === 'setup' || (state.screen === 'calibration' && !scene3D.sharedAnchor.locked) || scene3D.cameraMode === 'orbit') {
+  if (state.screen === 'setup') {
     scene3D.orbitYaw -= dx * 0.0065;
     scene3D.orbitPitch = Math.max(0.18, Math.min(1.25, scene3D.orbitPitch + dy * 0.0045));
   } else if (state.screen === 'game' && isLocalPlayersTurn() && !state.aimLocked) {
@@ -832,7 +780,6 @@ $('cal-dist-slider').addEventListener('input', (e) => {
 $('btn-setup-cam').addEventListener('click', toggleARCamera);
 $('btn-cal-cam').addEventListener('click', toggleARCamera);
 $('btn-hud-ar').addEventListener('click', toggleARCamera);
-$('btn-hud-gyro').addEventListener('click', toggleGyroscope);
 
 $('btn-sync-anchor').addEventListener('click', () => {
   if (net.role === 'host') {
@@ -983,10 +930,7 @@ $('btn-strike').addEventListener('click', () => {
 $('btn-hud-menu').addEventListener('click', () => setScreen('setup'));
 $('btn-hud-cal').addEventListener('click', () => setScreen('calibration'));
 
-$('btn-hud-camview').addEventListener('click', () => {
-  camViewIdx = (camViewIdx + 1) % CAM_VIEWS.length;
-  setCameraViewByKey(CAM_VIEWS[camViewIdx].key);
-});
+
 
 $('btn-aim-from-body').addEventListener('click', () => {
   if (!isLocalPlayersTurn()) return;
