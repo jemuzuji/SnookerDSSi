@@ -81,6 +81,8 @@ function updateAimUI() {
   $('aim-right-controls').classList.toggle('hidden', !aiming);
   $('walk-bottom-bar').classList.toggle('hidden', aiming);
   $('btn-enter-aim').classList.toggle('hidden', !myTurn || aiming);
+  const showWait = !myTurn && !state.isMoving && !rules.frameOver;
+  $('turn-wait-pill').classList.toggle('hidden', !showWait || aiming);
   // Hide manual walk reset button when native 6DoF WebXR is tracking automatically
   $('btn-reset-walk').classList.toggle('hidden', Boolean(scene3D.webXRSession));
 }
@@ -293,6 +295,7 @@ function executeShot(angle, power, spinX, spinY, fromRemote = false) {
     scene3D.cueStrikeAnim = 0;
     physics.strikeCueBall(state.balls, angle, power, spinX, spinY);
     state.isMoving = true;
+    shotElapsed = 0;
     // Return immediately to walk-around AR view after striking
     setAimingMode(false);
     updateHUD();
@@ -606,6 +609,9 @@ net.on('SHOT', ({ angle, power, spinX, spinY }) => {
 });
 
 net.on('SYNC_STATE', ({ balls, rules: rulesState }) => {
+  state.isMoving = false;
+  state.botThinking = false;
+  shotElapsed = 0;
   for (const bData of balls) {
     const localBall = state.balls.find((b) => b.id === bData.id);
     if (localBall) {
@@ -613,11 +619,15 @@ net.on('SYNC_STATE', ({ balls, rules: rulesState }) => {
       localBall.z = bData.z;
       localBall.vx = 0;
       localBall.vz = 0;
+      localBall.wx = 0;
+      localBall.wy = 0;
+      localBall.wz = 0;
       localBall.potted = bData.potted;
     }
   }
   rules.importState(rulesState);
   scene3D.syncBalls(state.balls);
+  setAimingMode(false);
   updateHUD();
   showToast(rules.lastMessage, 2800);
   if (rules.frameOver) {
@@ -901,6 +911,7 @@ async function handleJoinRoom(code) {
   sound.unlock();
   await ensureOrientationPermission();
   state.mode = 'online';
+  state.localPlayerIndex = 1;
   state.hostAnchorLocked = false;
   state.guestAnchorSynced = false;
   scene3D.sharedAnchor.locked = false;
@@ -1059,6 +1070,7 @@ $('btn-back-lobby').addEventListener('click', () => {
 // Main Render & Physics Loop
 // =========================================================
 let lastTime = performance.now();
+let shotElapsed = 0;
 
 scene3D.renderer.setAnimationLoop((timestamp, frame) => {
   const now = performance.now();
@@ -1074,10 +1086,14 @@ scene3D.renderer.setAnimationLoop((timestamp, frame) => {
   }
 
   if (state.isMoving) {
-    const stillMoving = physics.step(state.balls, dt);
-    scene3D.syncBalls(state.balls, dt);
+    shotElapsed += dt;
+    const stillMoving = shotElapsed < 16 && physics.step(state.balls, dt);
     if (!stillMoving) {
+      for (const b of state.balls) { b.vx = 0; b.vz = 0; b.wx = 0; b.wy = 0; b.wz = 0; }
+      scene3D.syncBalls(state.balls, dt);
       onBallsStopped();
+    } else {
+      scene3D.syncBalls(state.balls, dt);
     }
   }
 

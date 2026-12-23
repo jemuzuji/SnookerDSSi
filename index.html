@@ -241,8 +241,9 @@
       <div id="hud-toast" class="hud-toast"></div>
 
       <!-- Walk-Around Mode Bottom Bar (Shown when walking around table) -->
-      <div id="walk-bottom-bar" style="position:absolute;bottom:24px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;pointer-events:auto;z-index:20;">
-        <button id="btn-enter-aim" class="btn-primary hidden" style="padding:12px 24px;font-size:1rem;box-shadow:0 8px 24px rgba(0,0,0,0.45);">🎯 เล็งแทง</button>
+      <div id="walk-bottom-bar" class="walk-bottom-bar">
+        <button id="btn-enter-aim" class="btn-primary btn-enter-aim hidden">🎯 เล็งแทง</button>
+        <span id="turn-wait-pill" class="turn-wait-pill hidden">⏳ รอฝ่ายตรงข้ามแทง...</span>
         <button id="btn-reset-walk" class="icon-pill" title="รีเซ็ตตำแหน่งยืนให้ตรงกับโต๊ะด้านหน้า">🔄 รีเซ็ตจุดยืน</button>
       </div>
 
@@ -327,7 +328,7 @@
     </div>
 
     <!-- Expandable High-Precision Cue-Ball Spin Picker Modal -->
-    <div id="modal-spin" class="modal-overlay hidden">
+    <div id="modal-spin" class="modal hidden">
       <div class="modal-card glass-card spin-modal-card">
         <h3>🎯 เลือกจุดแทงลูกขาว</h3>
         <p id="spin-readout" class="spin-readout">แทงกลางลูก (Stun)</p>

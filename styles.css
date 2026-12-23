@@ -389,6 +389,39 @@ html, body {
 .modal-actions { display: flex; gap: 10px; width: 100%; }
 .modal-actions button { flex: 1; }
 
+.walk-bottom-bar {
+  position: fixed;
+  left: 50%;
+  bottom: max(22px, calc(env(safe-area-inset-bottom) + 14px));
+  transform: translateX(-50%);
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  z-index: 30;
+  max-width: 94vw;
+}
+.btn-enter-aim {
+  width: auto !important;
+  white-space: nowrap;
+  padding: 13px 28px !important;
+  font-size: 15px !important;
+  border-radius: 999px !important;
+  box-shadow: 0 8px 26px var(--accent-glow), 0 4px 14px rgba(0, 0, 0, 0.5) !important;
+}
+.turn-wait-pill {
+  white-space: nowrap;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #cbd5e1;
+  font-size: 13px;
+  font-weight: 700;
+  backdrop-filter: blur(10px);
+}
+
 @media (max-width: 720px) {
   .preview-badge-area { display: none; }
   .setup-panel { width: 100%; }
