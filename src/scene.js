@@ -462,7 +462,14 @@ export class SnookerScene {
       mesh.visible = !b.potted;
       if (!b.potted) {
         mesh.position.set(b.x, ballY, b.z);
-        if (Math.abs(b.vx) > 0.001 || Math.abs(b.vz) > 0.001) {
+        // True 3D spin visualization (Top/Back spin wx/wz + Side English wy)
+        if (typeof b.wx === 'number' && typeof b.wz === 'number') {
+          if (Math.abs(b.wx) > 0.01 || Math.abs(b.wy || 0) > 0.01 || Math.abs(b.wz) > 0.01) {
+            mesh.rotation.x += b.wx * dt;
+            mesh.rotation.y += (b.wy || 0) * dt;
+            mesh.rotation.z += b.wz * dt;
+          }
+        } else if (Math.abs(b.vx) > 0.001 || Math.abs(b.vz) > 0.001) {
           mesh.rotation.x += (b.vz * dt) / BALL_RADIUS;
           mesh.rotation.z -= (b.vx * dt) / BALL_RADIUS;
         }
@@ -470,7 +477,7 @@ export class SnookerScene {
     }
   }
 
-  updateAimAndCue(balls, aimAngle, power, guideData, visible = true) {
+  updateAimAndCue(balls, aimAngle, power, guideData, visible = true, spinX = 0, spinY = 0) {
     const cue = balls.find((b) => b.id === 'cue');
     const show = visible && cue && !cue.potted;
     this.cueGroup.visible = show;
@@ -484,8 +491,11 @@ export class SnookerScene {
     this.cuePivot.position.set(cue.x, ballY, cue.z);
     this.cuePivot.rotation.y = -aimAngle;
 
+    // Visually shift cue tip to the exact selected impact point (Top/Bottom/Side spin)
+    const tipOffsetX = spinX * BALL_RADIUS * 0.65;
+    const tipOffsetY = spinY * BALL_RADIUS * 0.65;
     const pullback = 0.015 + power * 0.28 - this.cueStrikeAnim * 0.22;
-    this.cueStickMesh.position.set(0, 0, Math.max(-0.02, pullback));
+    this.cueStickMesh.position.set(tipOffsetX, tipOffsetY, Math.max(-0.02, pullback));
 
     if (guideData) {
       const y = H + 0.005;

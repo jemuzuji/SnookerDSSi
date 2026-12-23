@@ -995,7 +995,7 @@ scene3D.renderer.setAnimationLoop(() => {
     !rules.frameOver &&
     (isLocalPlayersTurn() || state.mode === 'online');
   const guideData = showCue ? physics.computeAimGuide(state.balls, state.aimAngle) : null;
-  scene3D.updateAimAndCue(state.balls, state.aimAngle, state.power, guideData, showCue);
+  scene3D.updateAimAndCue(state.balls, state.aimAngle, state.power, guideData, showCue, state.spinX, state.spinY);
 
   scene3D.updateCamera(state.balls, state.aimAngle, dt);
   scene3D.render();
