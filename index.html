@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>SnookerDSSi — Web 3D AR Snooker</title>
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- Three.js ES Module Import Map (Zero-Build Static Web) -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+  <!-- PeerJS (Zero-Backend WebRTC Multiplayer) & QRCode -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js" defer></script>
+</head>
+<body class="theme-mahogany">
+  <!-- Live Rear Camera Video Feed (AR Passthrough Layer) -->
+  <video id="ar-camera-video" autoplay playsinline muted></video>
+
+  <!-- Full-Screen 3D Three.js Canvas -->
+  <canvas id="game-canvas"></canvas>
+
+  <!-- UI Overlay Root (also used as WebXR DOM Overlay) -->
+  <div id="ui-root">
+
+    <!-- =========================================================
+         SCREEN 1: CREATE ROOM & MATCH SETUP
+    ========================================================== -->
+    <section id="screen-setup" class="screen active">
+      <header class="setup-topbar">
+        <div class="brand">
+          <span class="brand-badge">WEB AR • 1:1 REAL SCALE</span>
+          <h1>SNOOKER <span class="accent">DSSi</span></h1>
+        </div>
+        <div class="setup-topbar-right">
+          <button id="btn-setup-cam" class="pill-btn" title="เปิด/ปิดกล้องพื้นหลัง">📷 เปิดกล้อง AR</button>
+        </div>
+      </header>
+
+      <div class="setup-layout">
+        <aside class="setup-panel glass-card">
+          <!-- 1. Game Mode -->
+          <div class="setup-group">
+            <label class="group-label">โหมดการเล่น (GAME MODE)</label>
+            <div class="segmented-3" id="mode-selector">
+              <button class="seg-btn active" data-mode="bot">🤖 VS BOT</button>
+              <button class="seg-btn" data-mode="online">📱 2 เครื่อง AR</button>
+              <button class="seg-btn" data-mode="pass">👥 ผลัดกันเล่น</button>
+            </div>
+
+            <!-- Bot Difficulty -->
+            <div id="bot-options" class="sub-options">
+              <span class="sub-label">ระดับบอท:</span>
+              <div class="pill-row" id="bot-diff-selector">
+                <button class="mini-pill" data-diff="easy">ง่าย</button>
+                <button class="mini-pill active" data-diff="medium">กลาง</button>
+                <button class="mini-pill" data-diff="pro">โปร</button>
+              </div>
+            </div>
+
+            <!-- Online Join Room -->
+            <div id="online-options" class="sub-options hidden">
+              <div class="join-row">
+                <input id="input-join-code" type="text" placeholder="ใส่รหัสห้อง เช่น SNK-4829" maxlength="10" />
+                <button id="btn-join-room" class="btn-secondary">เข้าห้อง</button>
+              </div>
+              <p class="hint-text">หรือกด "สร้างห้อง" ด้านล่างเพื่อรับรหัสและ QR Code ให้เพื่อนสแกน</p>
+            </div>
+          </div>
+
+          <!-- 2. Red Balls -->
+          <div class="setup-group">
+            <label class="group-label">จำนวนลูกแดง (RED BALLS)</label>
+            <div class="segmented-3" id="red-selector">
+              <button class="seg-btn" data-reds="6">6 แดง</button>
+              <button class="seg-btn" data-reds="10">10 แดง</button>
+              <button class="seg-btn active" data-reds="15">15 แดง</button>
+            </div>
+          </div>
+
+          <!-- 3. Table Style -->
+          <div class="setup-group">
+            <label class="group-label">รูปแบบโต๊ะ (TABLE STYLE)</label>
+            <div class="style-cards" id="style-selector">
+              <button class="style-card active" data-theme="mahogany">
+                <span class="swatch swatch-mahogany"></span>
+                <strong>Mahogany</strong>
+                <small>ผ้าเขียวคลาสสิก</small>
+              </button>
+              <button class="style-card" data-theme="oak">
+                <span class="swatch swatch-oak"></span>
+                <strong>Minimal Oak</strong>
+                <small>มินิมอลโปร่งใส</small>
+              </button>
+              <button class="style-card" data-theme="neon">
+                <span class="swatch swatch-neon"></span>
+                <strong>Smart Neon</strong>
+                <small>คาร์บอนไฟฟ้า</small>
+              </button>
+            </div>
+          </div>
+
+          <!-- 4. Real 1:1 Table Size -->
+          <div class="setup-group">
+            <label class="group-label">ขนาดโต๊ะสเกลจริง 1:1 (TABLE SIZE)</label>
+            <div class="segmented-3" id="size-selector">
+              <button class="seg-btn" data-size="8ft">8 ฟุต</button>
+              <button class="seg-btn" data-size="10ft">10 ฟุต</button>
+              <button class="seg-btn active" data-size="12ft">12 ฟุต</button>
+            </div>
+            <div class="size-meta" id="setup-size-meta">สเกลจริง 1:1 • ยาว 3.66 ม. × กว้าง 1.83 ม. (8 ขา)</div>
+          </div>
+
+          <!-- Action CTA -->
+          <div class="setup-actions">
+            <button id="btn-create-start" class="btn-primary">▶ ตั้งวางโต๊ะ AR & เริ่มเกม</button>
+          </div>
+        </aside>
+
+        <div class="preview-badge-area">
+          <div class="live-chip">AR LIVE PREVIEW • ลากหมุนดูโต๊ะ 3D ได้</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         SCREEN 2: AR TABLE CALIBRATION & ROOM LOBBY
+    ========================================================== -->
+    <section id="screen-calibration" class="screen">
+      <header class="cal-topbar glass-bar">
+        <button id="btn-cal-back" class="icon-pill">← กลับ</button>
+
+        <div id="cal-room-pill" class="room-pill hidden">
+          <span>ห้อง: <strong id="cal-room-code">SNK-0000</strong></span>
+          <button id="btn-copy-link" class="mini-action" title="คัดลอกลิงก์ชวนเพื่อน">📋</button>
+          <button id="btn-show-qr" class="mini-action" title="แสดง QR Code">QR</button>
+        </div>
+
+        <div class="cal-status-right">
+          <span id="cal-player-status" class="status-badge">พร้อมวางโต๊ะ</span>
+          <button id="btn-cal-webxr" class="icon-pill hidden">🥽 WebXR เดินรอบโต๊ะ</button>
+          <button id="btn-cal-cam" class="icon-pill">📷 กล้อง AR</button>
+        </div>
+      </header>
+
+      <div class="cal-hint-pill">
+        ลากบนหน้าจอเพื่อหมุนมุมมอง • ปรับขนาดโต๊ะ 8 / 10 / 12 ฟุตให้พอดีห้องจริง แล้วกดล็อกโต๊ะ
+      </div>
+
+      <footer class="cal-bottombar glass-bar">
+        <div class="cal-control-group">
+          <span class="cal-mini-label">ขนาดโต๊ะ (1:1)</span>
+          <div class="pill-row" id="cal-size-selector">
+            <button class="mini-pill" data-size="8ft">8 FT</button>
+            <button class="mini-pill" data-size="10ft">10 FT</button>
+            <button class="mini-pill active" data-size="12ft">12 FT</button>
+          </div>
+        </div>
+
+        <button id="btn-rotate-90" class="icon-pill">↻ หมุน 90°</button>
+
+        <div class="cal-control-group">
+          <span class="cal-mini-label">สไตล์โต๊ะ</span>
+          <div class="pill-row" id="cal-style-selector">
+            <button class="mini-pill active" data-theme="mahogany">Mahogany</button>
+            <button class="mini-pill" data-theme="oak">Oak</button>
+            <button class="mini-pill" data-theme="neon">Neon</button>
+          </div>
+        </div>
+
+        <button id="btn-lock-play" class="btn-lock">▶ ล็อกโต๊ะ & เริ่มเล่น</button>
+      </footer>
+    </section>
+
+    <!-- =========================================================
+         SCREEN 3: IN-GAME HUD
+    ========================================================== -->
+    <section id="screen-game" class="screen">
+      <!-- Top Scoreboard & Quick Toggles -->
+      <header class="hud-topbar">
+        <div class="hud-left-tools">
+          <button id="btn-hud-menu" class="icon-pill" title="กลับหน้าสร้างห้อง">☰</button>
+          <button id="btn-hud-cal" class="icon-pill" title="ปรับตำแหน่งโต๊ะ AR">📐 วางโต๊ะ</button>
+          <span id="hud-room-badge" class="room-mini hidden">SNK-0000</span>
+        </div>
+
+        <div class="scoreboard glass-bar">
+          <div class="player-box active" id="p0-box">
+            <span class="p-dot"></span>
+            <span class="p-name" id="p0-name">Player 1</span>
+            <span class="p-score" id="p0-score">0</span>
+          </div>
+
+          <div class="score-center">
+            <div class="score-meta" id="hud-match-meta">15-RED • 12 FT</div>
+            <div class="break-pill">BREAK <strong id="hud-break">0</strong></div>
+          </div>
+
+          <div class="player-box" id="p1-box">
+            <span class="p-score" id="p1-score">0</span>
+            <span class="p-name" id="p1-name">Bot</span>
+            <span class="p-dot"></span>
+          </div>
+        </div>
+
+        <div class="hud-right-tools">
+          <button id="btn-hud-ar" class="icon-pill">📷 AR</button>
+          <button id="btn-hud-gyro" class="icon-pill">🧭 Gyro</button>
+          <button id="btn-hud-camview" class="icon-pill">👁 มุมแทง</button>
+          <button id="btn-hud-mute" class="icon-pill" title="เปิด/ปิดเสียง">🔊</button>
+        </div>
+      </header>
+
+      <!-- Target & Status Banner -->
+      <div class="target-banner">
+        <span id="hud-target-text">เป้าหมาย: ลูกแดง (1 แต้ม)</span>
+        <span class="sep">•</span>
+        <span id="hud-reds-left">แดงเหลือ 15</span>
+      </div>
+
+      <!-- Toast Message -->
+      <div id="hud-toast" class="hud-toast"></div>
+
+      <!-- Left: Power Gauge + Strike -->
+      <div class="hud-left-controls">
+        <div class="power-widget glass-card">
+          <span class="widget-title">POWER</span>
+          <div class="power-value" id="power-pct">55%</div>
+          <div class="power-track" id="power-track">
+            <div class="power-fill" id="power-fill" style="height: 55%"></div>
+            <div class="power-thumb" id="power-thumb" style="bottom: 55%"></div>
+          </div>
+        </div>
+        <button id="btn-strike" class="btn-strike">แทง (STRIKE)</button>
+      </div>
+
+      <!-- Right: Fine Aim, Aim Lock, Cue Ball Spin -->
+      <div class="hud-right-controls">
+        <div class="fine-aim-widget glass-card">
+          <div class="fine-header">
+            <span class="widget-title">FINE AIM</span>
+            <button id="btn-aim-lock" class="lock-toggle" title="ล็อกมุมเล็ง">🔓</button>
+          </div>
+          <input id="fine-aim-slider" type="range" min="-15" max="15" step="0.1" value="0" />
+        </div>
+
+        <div class="spin-widget glass-card">
+          <span class="widget-title">SPIN</span>
+          <div class="spin-ball" id="spin-ball" title="แตะเพื่อเลือกจุดกระทบลูกขาว">
+            <div class="spin-cross-h"></div>
+            <div class="spin-cross-v"></div>
+            <div class="spin-dot" id="spin-dot"></div>
+          </div>
+          <button id="btn-spin-reset" class="spin-reset">กลางลูก</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         MODAL: QR CODE INVITE (2 DEVICES AR)
+    ========================================================== -->
+    <div id="modal-qr" class="modal hidden">
+      <div class="modal-card glass-card">
+        <h2>ชวนเพื่อนเล่น 2 เครื่อง AR</h2>
+        <p>ให้เพื่อนสแกน QR Code หรือกรอกรหัสห้องด้านล่าง แล้ววางโต๊ะในห้องเดียวกันเพื่อเดินวนรอบโต๊ะ</p>
+        <div id="qr-container" class="qr-box"></div>
+        <div class="qr-code-text" id="qr-code-text">SNK-0000</div>
+        <div class="modal-actions">
+          <button id="btn-qr-copy" class="btn-secondary">📋 คัดลอกลิงก์</button>
+          <button id="btn-qr-close" class="btn-primary">ปิด</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- =========================================================
+         MODAL: FRAME OVER SUMMARY
+    ========================================================== -->
+    <div id="modal-frame-over" class="modal hidden">
+      <div class="modal-card glass-card">
+        <span class="brand-badge">จบเฟรม</span>
+        <h2 id="winner-title">Player 1 ชนะ!</h2>
+        <div class="summary-scores">
+          <div>
+            <small id="sum-p0-name">Player 1</small>
+            <strong id="sum-p0-score">0</strong>
+            <span id="sum-p0-hb">High Break: 0</span>
+          </div>
+          <div class="vs-div">VS</div>
+          <div>
+            <small id="sum-p1-name">Bot</small>
+            <strong id="sum-p1-score">0</strong>
+            <span id="sum-p1-hb">High Break: 0</span>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-rematch" class="btn-primary">🔄 เล่นเฟรมใหม่</button>
+          <button id="btn-back-lobby" class="btn-secondary">กลับหน้าตั้งค่า</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

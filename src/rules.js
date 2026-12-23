@@ -1,0 +1,324 @@
+import { BALL_RADIUS, COLOR_BALLS, getTableGeometry } from './constants.js';
+
+const COLOR_SEQUENCE = COLOR_BALLS.map((c) => c.id); // yellow -> green -> brown -> blue -> pink -> black
+
+export class SnookerRules {
+  constructor({ mode = 'bot', redCount = 15, sizeKey = '12ft', playerNames = ['Player 1', 'Bot'] } = {}) {
+    this.mode = mode;
+    this.redCount = redCount;
+    this.sizeKey = sizeKey;
+    this.players = [
+      { name: playerNames[0] || 'Player 1', score: 0, highBreak: 0 },
+      { name: playerNames[1] || (mode === 'bot' ? 'Bot' : 'Player 2'), score: 0, highBreak: 0 },
+    ];
+    this.currentPlayer = 0; // 0 or 1
+    this.currentBreak = 0;
+    this.targetPhase = 'red'; // 'red' | 'color' | 'clearance'
+    this.clearanceIndex = 0; // index into COLOR_SEQUENCE
+    this.frameNumber = 1;
+    this.frameOver = false;
+    this.winner = null;
+    this.ballInHand = false;
+    this.lastMessage = 'เริ่มเฟรม! แทงลูกแดงก่อน';
+  }
+
+  getRemainingReds(balls) {
+    return balls.filter((b) => b.type === 'red' && !b.potted).length;
+  }
+
+  getRequiredTargetIds(balls) {
+    if (this.targetPhase === 'red') {
+      return balls.filter((b) => b.type === 'red' && !b.potted).map((b) => b.id);
+    }
+    if (this.targetPhase === 'color') {
+      return balls.filter((b) => b.type === 'color' && !b.potted).map((b) => b.id);
+    }
+    // clearance
+    const nextColorId = COLOR_SEQUENCE[this.clearanceIndex];
+    return nextColorId ? [nextColorId] : [];
+  }
+
+  getTargetLabel() {
+    if (this.frameOver) return 'จบเฟรม';
+    if (this.targetPhase === 'red') return 'ลูกแดง (1 แต้ม)';
+    if (this.targetPhase === 'color') return 'ลูกสีใดก็ได้ (2–7 แต้ม)';
+    const id = COLOR_SEQUENCE[this.clearanceIndex];
+    const info = COLOR_BALLS.find((c) => c.id === id);
+    return info ? `เก็บสี: ${info.name} (${info.points} แต้ม)` : 'จบเฟรม';
+  }
+
+  /**
+   * Finds a free spot on the table to respot a color ball.
+   */
+  respotColorBall(ball, balls) {
+    const geom = getTableGeometry(this.sizeKey);
+    const candidates = [
+      ball.spot,
+      geom.spots.black,
+      geom.spots.pink,
+      geom.spots.blue,
+      geom.spots.brown,
+      geom.spots.green,
+      geom.spots.yellow,
+    ];
+
+    const isFree = (x, z) => {
+      for (const other of balls) {
+        if (other.id === ball.id || other.potted) continue;
+        const dx = other.x - x;
+        const dz = other.z - z;
+        if (dx * dx + dz * dz < (BALL_RADIUS * 2.15) ** 2) return false;
+      }
+      return true;
+    };
+
+    for (const pt of candidates) {
+      if (pt && isFree(pt.x, pt.z)) {
+        ball.x = pt.x;
+        ball.z = pt.z;
+        ball.vx = 0;
+        ball.vz = 0;
+        ball.potted = false;
+        return;
+      }
+    }
+
+    // Fallback: nudge along center line toward baulk
+    let z = ball.spot.z;
+    for (let i = 0; i < 40; i++) {
+      z += BALL_RADIUS * 1.2;
+      if (z > geom.halfL - BALL_RADIUS * 2) z = -geom.halfL + BALL_RADIUS * 3;
+      if (isFree(0, z)) {
+        ball.x = 0;
+        ball.z = z;
+        ball.vx = 0;
+        ball.vz = 0;
+        ball.potted = false;
+        return;
+      }
+    }
+  }
+
+  placeCueBallInD(balls) {
+    const geom = getTableGeometry(this.sizeKey);
+    const cue = balls.find((b) => b.id === 'cue');
+    if (!cue) return;
+
+    const offsets = [
+      { x: geom.dRadius * 0.4, z: geom.baulkZ + geom.dRadius * 0.45 },
+      { x: -geom.dRadius * 0.4, z: geom.baulkZ + geom.dRadius * 0.45 },
+      { x: 0, z: geom.baulkZ + geom.dRadius * 0.6 },
+      { x: geom.dRadius * 0.65, z: geom.baulkZ + geom.dRadius * 0.25 },
+      { x: -geom.dRadius * 0.65, z: geom.baulkZ + geom.dRadius * 0.25 },
+    ];
+
+    for (const pt of offsets) {
+      const blocked = balls.some(
+        (b) => !b.potted && b.id !== 'cue' && Math.hypot(b.x - pt.x, b.z - pt.z) < BALL_RADIUS * 2.2
+      );
+      if (!blocked) {
+        cue.x = pt.x;
+        cue.z = pt.z;
+        cue.vx = 0;
+        cue.vz = 0;
+        cue.potted = false;
+        return;
+      }
+    }
+
+    cue.x = 0;
+    cue.z = geom.baulkZ + geom.dRadius * 0.3;
+    cue.vx = 0;
+    cue.vz = 0;
+    cue.potted = false;
+  }
+
+  /**
+   * Evaluates the outcome of a completed shot.
+   * shotEvents = { firstHitId: string|null, pottedIds: string[] }
+   */
+  evaluateShot(shotEvents, balls) {
+    const { firstHitId, pottedIds } = shotEvents;
+    const requiredIds = this.getRequiredTargetIds(balls);
+    const pottedBalls = pottedIds.map((id) => balls.find((b) => b.id === id)).filter(Boolean);
+    const cuePotted = pottedIds.includes('cue');
+    const redsLeft = this.getRemainingReds(balls);
+
+    let foul = false;
+    let foulReason = '';
+    let foulPoints = 4;
+
+    if (cuePotted) {
+      foul = true;
+      foulReason = 'ขาวเปลี่ยน! (In-off)';
+    }
+
+    if (!firstHitId) {
+      foul = true;
+      foulReason = foulReason || 'แทงไม่โดนลูกเป้าหมาย';
+    } else if (!requiredIds.includes(firstHitId)) {
+      const hitBall = balls.find((b) => b.id === firstHitId);
+      foul = true;
+      foulPoints = Math.max(foulPoints, hitBall ? hitBall.points : 4);
+      foulReason = foulReason || `แทงโดนลูกผิดเป้าหมาย (${hitBall?.id || ''})`;
+    }
+
+    // Check illegally potted balls
+    const nonCuePotted = pottedBalls.filter((b) => b.id !== 'cue');
+    if (this.targetPhase === 'red') {
+      const wrongPotted = nonCuePotted.filter((b) => b.type !== 'red');
+      if (wrongPotted.length > 0) {
+        foul = true;
+        foulPoints = Math.max(foulPoints, ...wrongPotted.map((b) => b.points));
+        foulReason = foulReason || 'แทงลูกสีลงในรอบลูกแดง';
+      }
+    } else if (this.targetPhase === 'color') {
+      const wrongPotted = nonCuePotted.filter((b) => b.type !== 'color');
+      if (wrongPotted.length > 0 || nonCuePotted.length > 1) {
+        foul = true;
+        foulPoints = Math.max(foulPoints, ...nonCuePotted.map((b) => b.points));
+        foulReason = foulReason || 'ลงลูกผิดกติกาในรอบลูกสี';
+      }
+    } else if (this.targetPhase === 'clearance') {
+      const reqId = COLOR_SEQUENCE[this.clearanceIndex];
+      const wrongPotted = nonCuePotted.filter((b) => b.id !== reqId);
+      if (wrongPotted.length > 0) {
+        foul = true;
+        foulPoints = Math.max(foulPoints, ...wrongPotted.map((b) => b.points));
+        foulReason = foulReason || 'ลงลูกสีผิดลำดับ';
+      }
+    }
+
+    // Respot any potted color balls if foul OR if not in clearance phase
+    for (const b of nonCuePotted) {
+      if (b.type === 'color') {
+        const shouldRespot = foul || this.targetPhase !== 'clearance' || redsLeft > 0;
+        if (shouldRespot) {
+          this.respotColorBall(b, balls);
+        }
+      }
+    }
+
+    if (cuePotted) {
+      this.placeCueBallInD(balls);
+      this.ballInHand = true;
+    } else {
+      this.ballInHand = false;
+    }
+
+    if (foul) {
+      const opponent = 1 - this.currentPlayer;
+      this.players[opponent].score += foulPoints;
+      this.currentBreak = 0;
+      this.currentPlayer = opponent;
+      this.syncPhaseAfterTurnEnd(balls);
+      this.lastMessage = `ฟาวล์! ${foulReason} (+${foulPoints} แต้มให้ ${this.players[opponent].name})`;
+      return { foul: true, scored: 0, turnChanged: true, message: this.lastMessage };
+    }
+
+    // Legal shot — check if any valid ball was potted
+    if (nonCuePotted.length > 0) {
+      const pts = nonCuePotted.reduce((sum, b) => sum + b.points, 0);
+      this.players[this.currentPlayer].score += pts;
+      this.currentBreak += pts;
+      if (this.currentBreak > this.players[this.currentPlayer].highBreak) {
+        this.players[this.currentPlayer].highBreak = this.currentBreak;
+      }
+
+      if (this.targetPhase === 'red') {
+        this.targetPhase = 'color';
+        this.lastMessage = `ลงแดง +${pts}! เบรค ${this.currentBreak} — เลือกแทงลูกสี`;
+      } else if (this.targetPhase === 'color') {
+        if (this.getRemainingReds(balls) > 0) {
+          this.targetPhase = 'red';
+          this.lastMessage = `ลงสี +${pts}! เบรค ${this.currentBreak} — แทงลูกแดงต่อ`;
+        } else {
+          this.targetPhase = 'clearance';
+          this.clearanceIndex = 0;
+          this.lastMessage = `หมดลูกแดงแล้ว! เก็บสีเริ่มจากลูกเหลือง`;
+        }
+      } else if (this.targetPhase === 'clearance') {
+        this.clearanceIndex++;
+        if (this.clearanceIndex >= COLOR_SEQUENCE.length) {
+          this.finishFrame();
+          return { foul: false, scored: pts, turnChanged: false, frameOver: true, message: this.lastMessage };
+        }
+        this.lastMessage = `เก็บสีสำเร็จ +${pts}! เบรค ${this.currentBreak}`;
+      }
+
+      return { foul: false, scored: pts, turnChanged: false, message: this.lastMessage };
+    }
+
+    // No ball potted, legal safety/miss -> switch turn
+    this.currentBreak = 0;
+    this.currentPlayer = 1 - this.currentPlayer;
+    this.syncPhaseAfterTurnEnd(balls);
+    this.lastMessage = `สลับตาเป็นของ ${this.players[this.currentPlayer].name}`;
+    return { foul: false, scored: 0, turnChanged: true, message: this.lastMessage };
+  }
+
+  syncPhaseAfterTurnEnd(balls) {
+    const redsLeft = this.getRemainingReds(balls);
+    if (redsLeft > 0) {
+      this.targetPhase = 'red';
+    } else {
+      this.targetPhase = 'clearance';
+      // Advance clearanceIndex to first unpotted color
+      let idx = 0;
+      while (idx < COLOR_SEQUENCE.length) {
+        const b = balls.find((ball) => ball.id === COLOR_SEQUENCE[idx]);
+        if (b && !b.potted) break;
+        idx++;
+      }
+      this.clearanceIndex = idx;
+      if (this.clearanceIndex >= COLOR_SEQUENCE.length) {
+        this.finishFrame();
+      }
+    }
+  }
+
+  finishFrame() {
+    this.frameOver = true;
+    const p0 = this.players[0].score;
+    const p1 = this.players[1].score;
+    if (p0 > p1) {
+      this.winner = 0;
+      this.lastMessage = `${this.players[0].name} ชนะเฟรม (${p0} - ${p1})`;
+    } else if (p1 > p0) {
+      this.winner = 1;
+      this.lastMessage = `${this.players[1].name} ชนะเฟรม (${p1} - ${p0})`;
+    } else {
+      this.winner = -1;
+      this.lastMessage = `เสมอ (${p0} - ${p1})`;
+    }
+  }
+
+  exportState() {
+    return {
+      players: this.players.map((p) => ({ ...p })),
+      currentPlayer: this.currentPlayer,
+      currentBreak: this.currentBreak,
+      targetPhase: this.targetPhase,
+      clearanceIndex: this.clearanceIndex,
+      frameNumber: this.frameNumber,
+      frameOver: this.frameOver,
+      winner: this.winner,
+      ballInHand: this.ballInHand,
+      lastMessage: this.lastMessage,
+    };
+  }
+
+  importState(s) {
+    if (!s) return;
+    this.players = s.players.map((p) => ({ ...p }));
+    this.currentPlayer = s.currentPlayer;
+    this.currentBreak = s.currentBreak;
+    this.targetPhase = s.targetPhase;
+    this.clearanceIndex = s.clearanceIndex;
+    this.frameNumber = s.frameNumber;
+    this.frameOver = s.frameOver;
+    this.winner = s.winner;
+    this.ballInHand = s.ballInHand;
+    this.lastMessage = s.lastMessage;
+  }
+}
