@@ -22,7 +22,7 @@ export class SnookerScene {
       locked: false,
     };
 
-    // Live phone orientation for World-Locked AR tracking
+    // Live phone orientation + physical walking position (Sensor-Fusion 6DoF on iPhone & Android)
     this.deviceOrient = {
       headingDeg: null,
       beta: 65,
@@ -30,6 +30,11 @@ export class SnookerScene {
       smoothHeading: null,
       smoothPitch: 0.48,
       hasData: false,
+    };
+    this.playerWalkPos = {
+      x: 0,
+      y: 1.52, // Standing eye height (meters); lowers when tilting/crouching
+      z: 2.3,  // Starts behind Baulk end
     };
 
     // Calibration / AR table offset (in meters, 1:1 real scale)
@@ -234,24 +239,29 @@ export class SnookerScene {
       this.tableMeshGroup.add(mesh);
     };
 
-    const railY = H + railHeight / 2 - 0.008;
-    const pocketGap = spec.pocketRadius * 1.65;
-    const halfSegL = (playL - pocketGap * 2.5) / 2;
-    const endSegW = playW - pocketGap * 1.9;
-
-    addRail(outerW, railHeight, railThick, 0, railY, -playL / 2 - railThick / 2, woodMat);
-    addRail(outerW, railHeight, railThick, 0, railY, playL / 2 + railThick / 2, woodMat);
-    addRail(railThick, railHeight, outerL, -playW / 2 - railThick / 2, railY, 0, woodMat);
-    addRail(railThick, railHeight, outerL, playW / 2 + railThick / 2, railY, 0, woodMat);
-
+    // Place green cushions strictly OUTSIDE playW/playL so inner cushion face = exact physics wall!
     const cThick = 0.032;
     const cY = H + 0.018;
-    addRail(endSegW, 0.036, cThick, 0, cY, -playL / 2 + cThick / 2, cushionMat);
-    addRail(endSegW, 0.036, cThick, 0, cY, playL / 2 - cThick / 2, cushionMat);
-    addRail(cThick, 0.036, halfSegL, -playW / 2 + cThick / 2, cY, -playL / 4, cushionMat);
-    addRail(cThick, 0.036, halfSegL, -playW / 2 + cThick / 2, cY, playL / 4, cushionMat);
-    addRail(cThick, 0.036, halfSegL, playW / 2 - cThick / 2, cY, -playL / 4, cushionMat);
-    addRail(cThick, 0.036, halfSegL, playW / 2 - cThick / 2, cY, playL / 4, cushionMat);
+    const railY = H + railHeight / 2 - 0.008;
+    const pocketGap = spec.pocketRadius * 2.25;
+    const halfSegL = (playL - pocketGap * 1.6) / 2;
+    const endSegW = playW - pocketGap * 1.15;
+    const fullOuterW = outerW + cThick * 2;
+    const fullOuterL = outerL + cThick * 2;
+
+    // Outer wooden/carbon rails pushed outside cushions
+    addRail(fullOuterW, railHeight, railThick, 0, railY, -playL / 2 - cThick - railThick / 2, woodMat);
+    addRail(fullOuterW, railHeight, railThick, 0, railY, playL / 2 + cThick + railThick / 2, woodMat);
+    addRail(railThick, railHeight, fullOuterL, -playW / 2 - cThick - railThick / 2, railY, 0, woodMat);
+    addRail(railThick, railHeight, fullOuterL, playW / 2 + cThick + railThick / 2, railY, 0, woodMat);
+
+    // Inner green cushions flush with exact physics boundary (-playW/2..+playW/2, -playL/2..+playL/2)
+    addRail(endSegW, 0.036, cThick, 0, cY, -playL / 2 - cThick / 2, cushionMat);
+    addRail(endSegW, 0.036, cThick, 0, cY, playL / 2 + cThick / 2, cushionMat);
+    addRail(cThick, 0.036, halfSegL, -playW / 2 - cThick / 2, cY, -playL / 4, cushionMat);
+    addRail(cThick, 0.036, halfSegL, -playW / 2 - cThick / 2, cY, playL / 4, cushionMat);
+    addRail(cThick, 0.036, halfSegL, playW / 2 + cThick / 2, cY, -playL / 4, cushionMat);
+    addRail(cThick, 0.036, halfSegL, playW / 2 + cThick / 2, cY, playL / 4, cushionMat);
 
     addRail(outerW - 0.06, apronHeight, outerL - 0.06, 0, H - apronHeight / 2 - 0.02, 0, woodMat);
 
@@ -575,6 +585,71 @@ export class SnookerScene {
     this.tablePose.y = 0;
     this.tablePose.z = 0;
     this.applyTablePose();
+    this.resetWalkPosition();
+  }
+
+  /**
+   * Snaps the player's physical walk position to the side of the table they are currently facing.
+   * Used for instant 1-tap eyeball recalibration without floor markers.
+   */
+  resetWalkPosition() {
+    const dist = this.sharedAnchor.distance || 2.3;
+    let relYawRad = 0;
+    if (this.deviceOrient.hasData && this.deviceOrient.smoothHeading !== null) {
+      const deltaDeg = ((this.deviceOrient.smoothHeading - this.sharedAnchor.headingDeg + 540) % 360) - 180;
+      relYawRad = (deltaDeg * Math.PI) / 180;
+    }
+    this.playerWalkPos.x = -Math.sin(relYawRad) * dist;
+    this.playerWalkPos.y = 1.52;
+    this.playerWalkPos.z = Math.cos(relYawRad) * dist;
+  }
+
+  /**
+   * Advances player's 3D room position by one physical step along their current compass heading.
+   * Keeps player outside the solid table footprint and within reasonable room bounds.
+   */
+  recordPhysicalStep(stepMeters = 0.55) {
+    if (!this.sharedAnchor.locked) return;
+    let relYawRad = 0;
+    if (this.deviceOrient.hasData && this.deviceOrient.smoothHeading !== null) {
+      const deltaDeg = ((this.deviceOrient.smoothHeading - this.sharedAnchor.headingDeg + 540) % 360) - 180;
+      relYawRad = (deltaDeg * Math.PI) / 180;
+    }
+
+    const nextX = this.playerWalkPos.x + Math.sin(relYawRad) * stepMeters;
+    const nextZ = this.playerWalkPos.z - Math.cos(relYawRad) * stepMeters;
+
+    const spec = TABLE_SIZES[this.sizeKey] || TABLE_SIZES['12ft'];
+    const minHalfX = spec.outerWidth / 2 + 0.34;
+    const minHalfZ = spec.outerLength / 2 + 0.34;
+
+    let clampedX = Math.max(-4.8, Math.min(4.8, nextX));
+    let clampedZ = Math.max(-4.8, Math.min(4.8, nextZ));
+
+    // Prevent walking through the middle of the solid table
+    if (Math.abs(clampedX) < minHalfX && Math.abs(clampedZ) < minHalfZ) {
+      const pushX = minHalfX - Math.abs(clampedX);
+      const pushZ = minHalfZ - Math.abs(clampedZ);
+      if (pushX < pushZ) {
+        clampedX = Math.sign(clampedX || 1) * minHalfX;
+      } else {
+        clampedZ = Math.sign(clampedZ || 1) * minHalfZ;
+      }
+    }
+
+    this.playerWalkPos.x = clampedX;
+    this.playerWalkPos.z = clampedZ;
+  }
+
+  /**
+   * Computes cue aim angle pointing from the player's physical standing spot through the cue ball.
+   */
+  getStandingAimAngle(balls) {
+    const cue = balls.find((b) => b.id === 'cue');
+    if (!cue || cue.potted) return 0;
+    const dx = cue.x - this.playerWalkPos.x;
+    const dz = cue.z - this.playerWalkPos.z;
+    return Math.atan2(dx, -dz);
   }
 
   async startCameraPassthrough() {
@@ -655,7 +730,7 @@ export class SnookerScene {
   }
 
   /**
-   * Positions camera for World-Locked Shared AR, Cue View, Top View, Calibration, or Free Walk-Around.
+   * Positions camera for World-Locked Walk-Around AR, Cue View, Top View, Calibration, or Orbit.
    */
   updateCamera(balls, aimAngle, dt = 0.016) {
     if (this.webXRSession) return;
@@ -669,22 +744,41 @@ export class SnookerScene {
     const lookTarget = new THREE.Vector3();
 
     if (this.cameraMode === 'world-lock' && this.sharedAnchor.locked) {
-      // Table stays FIXED in real-world compass space on BOTH devices.
-      // Moving/turning your phone physically around the room orbits around the stationary table!
-      let relYawRad = this.orbitYaw;
       if (this.deviceOrient.hasData && this.deviceOrient.smoothHeading !== null) {
+        // True Markerless 6DoF Sensor-Fusion Walk-Around:
+        // Camera sits at player's walked (x, y, z) and looks along their real compass & phone tilt!
         const deltaDeg = ((this.deviceOrient.smoothHeading - this.sharedAnchor.headingDeg + 540) % 360) - 180;
-        relYawRad = (deltaDeg * Math.PI) / 180;
-      }
-      const pitch = this.deviceOrient.hasData ? this.deviceOrient.smoothPitch : 0.42;
-      const d = this.sharedAnchor.distance || 2.3;
+        const relYawRad = (deltaDeg * Math.PI) / 180;
 
-      targetPos.set(
-        Math.sin(relYawRad) * Math.cos(pitch) * d,
-        H + Math.sin(pitch) * d,
-        Math.cos(relYawRad) * Math.cos(pitch) * d
-      );
-      lookTarget.set(0, H, 0);
+        // Smooth crouch/sighting height when user leans down or tilts phone low
+        const clampedBeta = Math.max(20, Math.min(115, this.deviceOrient.beta ?? 72));
+        const crouchRatio = Math.max(0, Math.min(1, (clampedBeta - 38) / 42));
+        const eyeY = H + 0.30 + crouchRatio * (1.52 - (H + 0.30));
+
+        // Pitch relative to horizon (beta = 90 is level; beta < 90 tilts down toward the table)
+        const pitchRad = ((clampedBeta - 90) * Math.PI) / 180;
+
+        targetPos.set(this.playerWalkPos.x, eyeY, this.playerWalkPos.z);
+
+        const lookDist = 2.0;
+        const cosP = Math.cos(pitchRad);
+        lookTarget.set(
+          targetPos.x + Math.sin(relYawRad) * cosP * lookDist,
+          targetPos.y + Math.sin(pitchRad) * lookDist,
+          targetPos.z - Math.cos(relYawRad) * cosP * lookDist
+        );
+      } else {
+        // Fallback for desktop / devices without compass sensor
+        const yaw = this.orbitYaw;
+        const pitch = 0.42;
+        const d = this.sharedAnchor.distance || 2.3;
+        targetPos.set(
+          Math.sin(yaw) * Math.cos(pitch) * d,
+          H + Math.sin(pitch) * d,
+          Math.cos(yaw) * Math.cos(pitch) * d
+        );
+        lookTarget.set(0, H, 0);
+      }
     } else if (this.cameraMode === 'calibration') {
       const dist = this.sharedAnchor.distance || spec.outerLength * 1.05;
       let yaw = this.orbitYaw;

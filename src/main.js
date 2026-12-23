@@ -337,19 +337,60 @@ function runBotTurn() {
 }
 
 // =========================================================
-// AR Camera, Compass & Gyroscope Orientation (iOS + Android)
+// AR Camera, Compass, Step Detection & Gyroscope (iOS + Android)
 // =========================================================
 async function ensureOrientationPermission() {
+  let ok = true;
   if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
     try {
       const res = await DeviceOrientationEvent.requestPermission();
-      return res === 'granted';
+      if (res !== 'granted') ok = false;
     } catch {
-      return false;
+      ok = false;
     }
   }
-  return true;
+  if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+    try {
+      await DeviceMotionEvent.requestPermission();
+    } catch {
+      // Optional for step detection; compass still works
+    }
+  }
+  return ok;
 }
+
+// Markerless Physical Walk-Around Step Detector (Accelerometer Peak Detection)
+let lastStepTime = 0;
+let prevAccelMag = 9.81;
+
+function handleDeviceMotionEvent(e) {
+  if (state.screen !== 'game' || scene3D.cameraMode !== 'world-lock' || scene3D.webXRSession) return;
+  const now = performance.now();
+  if (now - lastStepTime < 380) return;
+
+  let stepDetected = false;
+  if (e.acceleration && e.acceleration.x !== null) {
+    const linMag = Math.hypot(e.acceleration.x || 0, e.acceleration.y || 0, e.acceleration.z || 0);
+    if (linMag > 1.75 && linMag < 12.0) {
+      stepDetected = true;
+    }
+  } else if (e.accelerationIncludingGravity && e.accelerationIncludingGravity.x !== null) {
+    const g = e.accelerationIncludingGravity;
+    const mag = Math.hypot(g.x || 0, g.y || 0, g.z || 0);
+    const delta = Math.abs(mag - prevAccelMag);
+    prevAccelMag = prevAccelMag * 0.8 + mag * 0.2;
+    if (delta > 2.0 && delta < 12.0) {
+      stepDetected = true;
+    }
+  }
+
+  if (stepDetected) {
+    lastStepTime = now;
+    scene3D.recordPhysicalStep(0.55);
+  }
+}
+
+window.addEventListener('devicemotion', handleDeviceMotionEvent, true);
 
 function handleDeviceOrientationEvent(e) {
   // iOS Safari provides true Magnetic North in webkitCompassHeading (0 = North, 90 = East)
@@ -945,6 +986,20 @@ $('btn-hud-cal').addEventListener('click', () => setScreen('calibration'));
 $('btn-hud-camview').addEventListener('click', () => {
   camViewIdx = (camViewIdx + 1) % CAM_VIEWS.length;
   setCameraViewByKey(CAM_VIEWS[camViewIdx].key);
+});
+
+$('btn-aim-from-body').addEventListener('click', () => {
+  if (!isLocalPlayersTurn()) return;
+  state.aimAngle = scene3D.getStandingAimAngle(state.balls);
+  state.fineAimBase = state.aimAngle;
+  $('fine-aim-slider').value = 0;
+  broadcastAimThrottled();
+  showToast('🎯 ตั้งแนวไม้คิวจากจุดที่คุณยืนแล้ว — ลากนิ้วปรับละเอียดได้เลย');
+});
+
+$('btn-reset-walk').addEventListener('click', () => {
+  scene3D.resetWalkPosition();
+  showToast('🔄 รีเซ็ตจุดยืนให้ตรงกับโต๊ะด้านหน้าแล้ว');
 });
 
 let isMuted = false;

@@ -2,29 +2,26 @@ import { BALL_RADIUS, getTableGeometry } from './constants.js';
 import { sound } from './audio.js';
 
 // =========================================================
-// Realistic 3D-Spin Snooker Physics Engine (Drop-in Replacement)
-// Models:
-//  - Sliding vs. Pure Rolling transition (contact-patch slip friction)
-//  - True 3D Angular Velocity (wx, wy, wz) for Top, Stun, Screw-back & Side English
-//  - Cue-ball deflection (squirt) & subtle masse/swerve curve
-//  - Ball-to-ball tangential friction (Collision-Induced & Spin-Induced Throw)
-//  - Running Side / Check Side cushion rebound physics
-//  - Pocket lip gravity roll-in & jaw knuckle rattle
+// Realistic 3D-Spin Snooker Physics Engine (Zero-Clip Edition)
+// - Exact alignment with inner cushion faces (-halfW..+halfW, -halfL..+halfL)
+// - 12 rounded Pocket Jaw / Knuckle colliders (no balls clipping into rails!)
+// - Sliding vs. Pure Rolling transition with true 3D angular velocity (wx, wy, wz)
+// - Side English (Squirt, Swerve, Ball Throw, Running/Check Side)
+// - Pocket lip gravity roll-in + strict hard bounds safety clamp
 // =========================================================
 
 const SUBSTEPS = 12;
 const GRAVITY = 9.81;
 
-// Cloth & collision physical parameters (tuned for authentic 12ft tournament baize)
-const MU_SLIDE = 0.21;          // Sliding friction coefficient (cloth nap)
-const MU_ROLL = 0.0155;         // Pure rolling resistance (silky snooker glide)
-const MU_SPIN_DECAY = 0.32;     // Vertical axis (side spin wy) decay on cloth
-const MU_BALL_BALL = 0.055;     // Ball-to-ball surface friction (throw)
-const RESTITUTION_BALL = 0.945; // Phenolic Aramith ball-to-ball restitution
+const MU_SLIDE = 0.21;
+const MU_ROLL = 0.0155;
+const MU_SPIN_DECAY = 0.32;
+const MU_BALL_BALL = 0.055;
+const RESTITUTION_BALL = 0.945;
 const RESTITUTION_CUSHION = 0.78;
-const STOP_SPEED = 0.012;       // m/s snap-to-rest threshold
-const STOP_OMEGA = 0.15;        // rad/s snap-to-rest threshold
-const MAX_SHOT_SPEED = 5.6;     // m/s at 100% power
+const STOP_SPEED = 0.012;
+const STOP_OMEGA = 0.15;
+const MAX_SHOT_SPEED = 5.6;
 
 export class SnookerPhysics {
   constructor(sizeKey = '12ft') {
@@ -35,6 +32,35 @@ export class SnookerPhysics {
   setTableSize(sizeKey) {
     this.sizeKey = sizeKey;
     this.geom = getTableGeometry(sizeKey);
+    this.jawBumpers = this._buildPocketJawBumpers();
+  }
+
+  /**
+   * Builds 12 rounded cushion knuckle bumpers flanking the 6 pocket mouths
+   * so balls rattle/rebound off jaws realistically instead of clipping into wood rails.
+   */
+  _buildPocketJawBumpers() {
+    const { halfL, halfW, spec } = this.geom;
+    const jawR = 0.018;
+    const mouth = spec.pocketRadius * 1.18;
+    const bumpers = [];
+
+    // 4 Corner pockets (2 knuckles each)
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        bumpers.push({ x: sx * (halfW - mouth), z: sz * (halfL + jawR * 0.55), r: jawR });
+        bumpers.push({ x: sx * (halfW + jawR * 0.55), z: sz * (halfL - mouth), r: jawR });
+      }
+    }
+
+    // 2 Middle pockets (2 knuckles each)
+    const midMouth = spec.pocketRadius * 1.12;
+    for (const sx of [-1, 1]) {
+      bumpers.push({ x: sx * (halfW + jawR * 0.55), z: -midMouth, r: jawR });
+      bumpers.push({ x: sx * (halfW + jawR * 0.55), z: midMouth, r: jawR });
+    }
+
+    return bumpers;
   }
 
   resetShotEvents() {
@@ -45,18 +71,11 @@ export class SnookerPhysics {
   }
 
   _ensureSpinState(b) {
-    if (typeof b.wx !== 'number') b.wx = 0; // Roll around X axis (drives Z motion)
-    if (typeof b.wy !== 'number') b.wy = 0; // Side spin (English) around vertical Y axis
-    if (typeof b.wz !== 'number') b.wz = 0; // Roll around Z axis (drives X motion)
+    if (typeof b.wx !== 'number') b.wx = 0;
+    if (typeof b.wy !== 'number') b.wy = 0;
+    if (typeof b.wz !== 'number') b.wz = 0;
   }
 
-  /**
-   * Strikes the cue ball with realistic tip-offset physics:
-   *  - angle: radians (0 = straight toward -Z)
-   *  - power: 0..1
-   *  - spinX: -1 (left side) .. +1 (right side)
-   *  - spinY: -1 (deep screw/backspin) .. +1 (high top spin/follow)
-   */
   strikeCueBall(balls, angle, power, spinX = 0, spinY = 0) {
     const cue = balls.find((b) => b.id === 'cue');
     if (!cue || cue.potted) return;
@@ -65,10 +84,8 @@ export class SnookerPhysics {
     this._ensureSpinState(cue);
 
     const p = Math.max(0.05, Math.min(1, power));
-    // Non-linear power curve gives much finer touch on soft safety/positional shots
     const speed = (0.14 + 0.86 * Math.pow(p, 1.35)) * MAX_SHOT_SPEED;
 
-    // Slight squirt (cue-ball deflection) when striking far off-center horizontally
     const squirtRad = -spinX * 0.022 * Math.min(1, p * 1.15);
     const launchAngle = angle + squirtRad;
 
@@ -78,42 +95,43 @@ export class SnookerPhysics {
     cue.vx = dx * speed;
     cue.vz = dz * speed;
 
-    // Natural pure-rolling omega magnitude would be speed / R.
-    // Tip vertical offset (spinY) creates angular velocity:
-    //   spinY = +1 -> ~2.1x natural topspin (strong follow)
-    //   spinY =  0 -> ~0.35x roll (slight stun-run)
-    //   spinY = -1 -> ~-2.3x backspin (crisp screw-back!)
-    // Right-hand rule on Y-up XZ plane:
-    //   Contact patch velocity u_x = vx - R*wz, u_z = vz + R*wx
-    //   So pure rolling satisfies: wx = -vz / R, wz = +vx / R
     const rollRatio = spinY >= 0 ? 0.35 + spinY * 1.85 : 0.35 + spinY * 2.75;
     const targetRollOmega = (speed / BALL_RADIUS) * rollRatio;
 
     cue.wx = -dz * targetRollOmega;
     cue.wz = dx * targetRollOmega;
-
-    // Side English (wy): positive = right side (counter-clockwise from top)
     cue.wy = spinX * (speed / BALL_RADIUS) * 1.55;
 
-    // Keep legacy fields synced for compatibility
     cue.spinX = spinX;
     cue.spinZ = spinY;
 
     sound.playCueStrike(p);
   }
 
-  /**
-   * Advances snooker physics by dt seconds with 12 substeps.
-   * Returns true while any ball is still moving or spinning meaningfully.
-   */
+  _isInPocketMouthX(z) {
+    const { halfL, spec } = this.geom;
+    const cornerMouth = spec.pocketRadius * 1.12;
+    const midMouth = spec.pocketRadius * 1.05;
+    return Math.abs(z) > halfL - cornerMouth || Math.abs(z) < midMouth;
+  }
+
+  _isInPocketMouthZ(x) {
+    const { halfW, spec } = this.geom;
+    const cornerMouth = spec.pocketRadius * 1.12;
+    return Math.abs(x) > halfW - cornerMouth;
+  }
+
   step(balls, dt) {
     const clampedDt = Math.min(dt, 0.05);
     const subDt = clampedDt / SUBSTEPS;
-    const { halfL, halfW, pockets } = this.geom;
+    const { halfL, halfW, pockets, spec } = this.geom;
     const minX = -halfW + BALL_RADIUS;
     const maxX = halfW - BALL_RADIUS;
     const minZ = -halfL + BALL_RADIUS;
     const maxZ = halfL - BALL_RADIUS;
+    // Absolute outer safety limit inside pocket throat
+    const hardMaxX = halfW + spec.pocketRadius * 0.55;
+    const hardMaxZ = halfL + spec.pocketRadius * 0.55;
 
     for (const b of balls) this._ensureSpinState(b);
 
@@ -122,38 +140,29 @@ export class SnookerPhysics {
       for (const b of balls) {
         if (b.potted) continue;
 
-        // Contact patch slip velocity at the bottom of the ball
         const ux = b.vx - BALL_RADIUS * b.wz;
         const uz = b.vz + BALL_RADIUS * b.wx;
         const slipSpeed = Math.hypot(ux, uz);
         const speed = Math.hypot(b.vx, b.vz);
 
         if (slipSpeed > 0.025) {
-          // SLIDING PHASE: kinetic friction opposes slip vector & torques spin toward pure roll
           const nx = ux / slipSpeed;
           const nz = uz / slipSpeed;
-          const aSlide = MU_SLIDE * GRAVITY;
-          const dv = aSlide * subDt;
+          const dv = MU_SLIDE * GRAVITY * subDt;
 
-          // Linear acceleration from sliding friction
           b.vx -= nx * dv;
           b.vz -= nz * dv;
 
-          // Torque on a solid sphere: alpha = (5 / (2*R)) * a_slide
           const dOmega = (2.5 * dv) / BALL_RADIUS;
           b.wz += nx * dOmega;
           b.wx -= nz * dOmega;
 
-          // Subtle curve/swerve when side spin (wy) is combined with sliding
           if (Math.abs(b.wy) > 1.0 && speed > 0.15) {
             const swerve = b.wy * 0.0022 * subDt;
-            const perpX = -b.vz / speed;
-            const perpZ = b.vx / speed;
-            b.vx += perpX * swerve;
-            b.vz += perpZ * swerve;
+            b.vx += (-b.vz / speed) * swerve;
+            b.vz += (b.vx / speed) * swerve;
           }
         } else if (speed > STOP_SPEED) {
-          // PURE ROLLING PHASE: lock spin to velocity and apply smooth cloth rolling resistance
           const aRoll = (MU_ROLL * GRAVITY + speed * 0.035) * subDt;
           if (speed <= aRoll) {
             b.vx = 0;
@@ -167,25 +176,19 @@ export class SnookerPhysics {
             b.wx = -b.vz / BALL_RADIUS;
             b.wz = b.vx / BALL_RADIUS;
           }
-        } else {
-          // Nearly stopped linearly; check if strong residual spin still pulls the ball
-          if (Math.abs(b.wx) < STOP_OMEGA && Math.abs(b.wz) < STOP_OMEGA) {
-            b.vx = 0;
-            b.vz = 0;
-            b.wx = 0;
-            b.wz = 0;
-          }
+        } else if (Math.abs(b.wx) < STOP_OMEGA && Math.abs(b.wz) < STOP_OMEGA) {
+          b.vx = 0;
+          b.vz = 0;
+          b.wx = 0;
+          b.wz = 0;
         }
 
-        // Decay side spin (wy) gently on cloth
         if (Math.abs(b.wy) > 0.05) {
-          const decay = Math.max(0, 1 - MU_SPIN_DECAY * subDt * 3.5);
-          b.wy *= decay;
+          b.wy *= Math.max(0, 1 - MU_SPIN_DECAY * subDt * 3.5);
         } else {
           b.wy = 0;
         }
 
-        // Integrate position
         b.x += b.vx * subDt;
         b.z += b.vz * subDt;
       }
@@ -198,15 +201,14 @@ export class SnookerPhysics {
           const dz = p.z - b.z;
           const dist = Math.hypot(dx, dz);
 
-          // Slate bevel gravity pull near the pocket lip
-          if (dist < p.r * 1.38 && dist > 1e-4) {
-            const pullFactor = 1 - dist / (p.r * 1.38);
-            const pullAccel = 4.2 * pullFactor * subDt;
+          if (dist < p.r * 1.32 && dist > 1e-4) {
+            const pullFactor = 1 - dist / (p.r * 1.32);
+            const pullAccel = 4.6 * pullFactor * subDt;
             b.vx += (dx / dist) * pullAccel;
             b.vz += (dz / dist) * pullAccel;
           }
 
-          if (dist < p.r * 0.94) {
+          if (dist < p.r * 0.96) {
             b.potted = true;
             b.vx = 0;
             b.vz = 0;
@@ -220,47 +222,92 @@ export class SnookerPhysics {
         }
       }
 
-      // 3. Cushion Collisions (with Running Side / Check Side & Top-Spin Cushion Grip)
+      // 3. Pocket Jaw / Knuckle Bumpers (prevents balls entering wooden rails)
       for (const b of balls) {
         if (b.potted) continue;
-        const nearPocket = pockets.some(
-          (p) => Math.hypot(b.x - p.x, b.z - p.z) < p.r * 1.42
-        );
-        if (nearPocket) continue;
+        for (const jaw of this.jawBumpers) {
+          const dx = b.x - jaw.x;
+          const dz = b.z - jaw.z;
+          const minD = BALL_RADIUS + jaw.r;
+          const distSq = dx * dx + dz * dz;
+          if (distSq > 0 && distSq < minD * minD) {
+            const dist = Math.sqrt(distSq);
+            const nx = dx / dist;
+            const nz = dz / dist;
+            b.x = jaw.x + nx * minD;
+            b.z = jaw.z + nz * minD;
 
+            const vn = b.vx * nx + b.vz * nz;
+            if (vn < 0) {
+              b.vx -= (1 + RESTITUTION_CUSHION) * vn * nx;
+              b.vz -= (1 + RESTITUTION_CUSHION) * vn * nz;
+              if (Math.abs(vn) > 0.12) sound.playCushionHit(Math.abs(vn));
+            }
+          }
+        }
+      }
+
+      // 4. Straight Cushion Collisions (only open at exact pocket throats)
+      for (const b of balls) {
+        if (b.potted) continue;
         let impactSpeed = 0;
 
-        if (b.x < minX) {
-          b.x = minX;
-          impactSpeed = Math.abs(b.vx);
-          // Running/Check side changes tangential Z velocity along left cushion
-          b.vz += b.wy * BALL_RADIUS * 0.34;
-          b.vx = Math.abs(b.vx) * RESTITUTION_CUSHION;
-          b.wy *= 0.45;
-          b.wz = b.vx / BALL_RADIUS * 0.5;
-        } else if (b.x > maxX) {
-          b.x = maxX;
-          impactSpeed = Math.abs(b.vx);
-          b.vz -= b.wy * BALL_RADIUS * 0.34;
-          b.vx = -Math.abs(b.vx) * RESTITUTION_CUSHION;
-          b.wy *= 0.45;
-          b.wz = b.vx / BALL_RADIUS * 0.5;
+        if (!this._isInPocketMouthX(b.z)) {
+          if (b.x < minX) {
+            b.x = minX;
+            impactSpeed = Math.abs(b.vx);
+            b.vz += b.wy * BALL_RADIUS * 0.34;
+            b.vx = Math.abs(b.vx) * RESTITUTION_CUSHION;
+            b.wy *= 0.45;
+            b.wz = (b.vx / BALL_RADIUS) * 0.5;
+          } else if (b.x > maxX) {
+            b.x = maxX;
+            impactSpeed = Math.abs(b.vx);
+            b.vz -= b.wy * BALL_RADIUS * 0.34;
+            b.vx = -Math.abs(b.vx) * RESTITUTION_CUSHION;
+            b.wy *= 0.45;
+            b.wz = (b.vx / BALL_RADIUS) * 0.5;
+          }
         }
 
-        if (b.z < minZ) {
-          b.z = minZ;
-          impactSpeed = Math.max(impactSpeed, Math.abs(b.vz));
-          b.vx -= b.wy * BALL_RADIUS * 0.34;
-          b.vz = Math.abs(b.vz) * RESTITUTION_CUSHION;
-          b.wy *= 0.45;
-          b.wx = -b.vz / BALL_RADIUS * 0.5;
-        } else if (b.z > maxZ) {
-          b.z = maxZ;
-          impactSpeed = Math.max(impactSpeed, Math.abs(b.vz));
-          b.vx += b.wy * BALL_RADIUS * 0.34;
-          b.vz = -Math.abs(b.vz) * RESTITUTION_CUSHION;
-          b.wy *= 0.45;
-          b.wx = -b.vz / BALL_RADIUS * 0.5;
+        if (!this._isInPocketMouthZ(b.x)) {
+          if (b.z < minZ) {
+            b.z = minZ;
+            impactSpeed = Math.max(impactSpeed, Math.abs(b.vz));
+            b.vx -= b.wy * BALL_RADIUS * 0.34;
+            b.vz = Math.abs(b.vz) * RESTITUTION_CUSHION;
+            b.wy *= 0.45;
+            b.wx = (-b.vz / BALL_RADIUS) * 0.5;
+          } else if (b.z > maxZ) {
+            b.z = maxZ;
+            impactSpeed = Math.max(impactSpeed, Math.abs(b.vz));
+            b.vx += b.wy * BALL_RADIUS * 0.34;
+            b.vz = -Math.abs(b.vz) * RESTITUTION_CUSHION;
+            b.wy *= 0.45;
+            b.wx = (-b.vz / BALL_RADIUS) * 0.5;
+          }
+        }
+
+        // Strict safety clamp: if a fast ball reaches the back of a pocket throat, drop it in!
+        if (Math.abs(b.x) > hardMaxX || Math.abs(b.z) > hardMaxZ) {
+          const nearestPocket = pockets.reduce((best, p) => {
+            const d = Math.hypot(b.x - p.x, b.z - p.z);
+            return !best || d < best.d ? { p, d } : best;
+          }, null);
+          if (nearestPocket && nearestPocket.d < spec.pocketRadius * 1.9) {
+            b.potted = true;
+            b.vx = 0;
+            b.vz = 0;
+            b.wx = 0;
+            b.wy = 0;
+            b.wz = 0;
+            this.shotEvents.pottedIds.push(b.id);
+            sound.playPocketDrop();
+            continue;
+          } else {
+            b.x = Math.max(minX, Math.min(maxX, b.x));
+            b.z = Math.max(minZ, Math.min(maxZ, b.z));
+          }
         }
 
         if (impactSpeed > 0.12) {
@@ -268,7 +315,7 @@ export class SnookerPhysics {
         }
       }
 
-      // 4. Ball-to-Ball Elastic Collisions + Tangential Throw (CIT & SIT)
+      // 5. Ball-to-Ball Elastic Collisions + Tangential Throw (CIT & SIT)
       const minDist = BALL_RADIUS * 2;
       const minDistSq = minDist * minDist;
 
@@ -287,11 +334,9 @@ export class SnookerPhysics {
             const dist = Math.sqrt(distSq);
             const nx = dx / dist;
             const nz = dz / dist;
-            // Tangent unit vector perpendicular to normal
             const tx = -nz;
             const tz = nx;
 
-            // Positional separation
             const overlap = (minDist - dist) * 0.502;
             a.x -= nx * overlap;
             a.z -= nz * overlap;
@@ -303,14 +348,12 @@ export class SnookerPhysics {
             const velAlongNormal = rvx * nx + rvz * nz;
 
             if (velAlongNormal < 0) {
-              // Normal elastic impulse
               const jn = -((1 + RESTITUTION_BALL) * velAlongNormal) / 2;
               a.vx -= jn * nx;
               a.vz -= jn * nz;
               b.vx += jn * nx;
               b.vz += jn * nz;
 
-              // Tangential relative surface velocity at contact point (Collision + Spin-Induced Throw)
               const relTanVel =
                 (a.vx - b.vx) * tx +
                 (a.vz - b.vz) * tz +
@@ -319,20 +362,14 @@ export class SnookerPhysics {
               const maxThrow = MU_BALL_BALL * jn;
               const jt = Math.max(-maxThrow, Math.min(maxThrow, relTanVel * 0.28));
 
-              // Apply throw to object ball & equal-opposite reaction to cue ball
               b.vx += jt * tx;
               b.vz += jt * tz;
               a.vx -= jt * tx;
               a.vz -= jt * tz;
 
-              // Transfer slight counter-gearing side spin
               const dWy = (jt / BALL_RADIUS) * 0.45;
               a.wy -= dWy;
               b.wy -= dWy;
-
-              // NOTE: Notice we intentionally preserve a.wx and a.wz across impact!
-              // Because sliding friction on the cloth immediately converts that preserved
-              // backspin/topspin into natural screw-back or follow-through!
 
               if (!this.shotEvents.firstHitId) {
                 if (a.id === 'cue') this.shotEvents.firstHitId = b.id;
@@ -358,9 +395,6 @@ export class SnookerPhysics {
     return false;
   }
 
-  /**
-   * Computes aiming raycast from cue ball along `angle` to first target ball or cushion.
-   */
   computeAimGuide(balls, angle) {
     const cue = balls.find((b) => b.id === 'cue');
     if (!cue || cue.potted) return null;
