@@ -47,6 +47,7 @@ body.theme-neon {
 html, body {
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
   overscroll-behavior: none;
   touch-action: manipulation;
@@ -456,4 +457,33 @@ button, input, select, .glass-card, .glass-bar, #ui-root {
   .power-track { height: 120px; }
   .spin-ball { width: 66px; height: 66px; }
   .cal-bottombar { justify-content: center; }
+}
+
+/* ================= iPad & Tablet Landscape Ergonomics ================= */
+@media (min-width: 721px) and (orientation: landscape) {
+  .hud-left-controls {
+    left: max(22px, env(safe-area-inset-left));
+    bottom: max(26px, env(safe-area-inset-bottom));
+    gap: 12px;
+  }
+  .power-widget { width: 78px; padding: 12px 10px; }
+  .power-track { width: 24px; height: 185px; }
+  .power-thumb { width: 34px; height: 18px; }
+  .btn-strike { padding: 14px 20px; font-size: 14px; border-radius: 14px; }
+
+  .hud-right-controls {
+    right: max(22px, env(safe-area-inset-right));
+    bottom: max(26px, env(safe-area-inset-bottom));
+    gap: 12px;
+  }
+  .fine-aim-widget { width: 186px; padding: 10px 14px; }
+  #fine-aim-slider { height: 28px; }
+  .spin-ball { width: 92px; height: 92px; }
+  .spin-reset { font-size: 12px; padding: 5px 12px; }
+
+  .btn-enter-aim { padding: 15px 36px !important; font-size: 17px !important; }
+  .scoreboard { padding: 8px 20px; gap: 18px; }
+  .p-name { max-width: 130px; font-size: 14px; }
+  .p-score { font-size: 24px; }
+  .cal-bottombar { flex-wrap: nowrap; justify-content: center; gap: 12px; }
 }

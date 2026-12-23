@@ -717,7 +717,9 @@ window.addEventListener('pointermove', (e) => {
     scene3D.orbitYaw -= dx * 0.0065;
     scene3D.orbitPitch = Math.max(0.18, Math.min(1.25, scene3D.orbitPitch + dy * 0.0045));
   } else if (state.screen === 'game' && state.isAiming && isLocalPlayersTurn() && !state.aimLocked) {
-    state.aimAngle += dx * 0.0045;
+    // Normalize aim drag sensitivity by screen width so iPad Landscape feels as smooth as phones
+    const aimStep = (dx / Math.max(380, window.innerWidth)) * 2.1;
+    state.aimAngle += aimStep;
     state.fineAimBase = state.aimAngle;
     $('fine-aim-slider').value = 0;
     broadcastAimThrottled();

@@ -85,9 +85,8 @@ export class SnookerScene {
   _initRenderer() {
     this.scene = new THREE.Scene();
 
-    const isPortrait = window.innerHeight >= window.innerWidth;
     this.camera = new THREE.PerspectiveCamera(
-      isPortrait ? 54 : 44,
+      this._computeOptimalFov(),
       window.innerWidth / window.innerHeight,
       0.05,
       50
@@ -108,6 +107,9 @@ export class SnookerScene {
     this.renderer.xr.enabled = true;
 
     window.addEventListener('resize', () => this.onResize());
+    window.addEventListener('orientationchange', () => {
+      setTimeout(() => this.onResize(), 160);
+    });
   }
 
   _initLighting() {
@@ -177,12 +179,19 @@ export class SnookerScene {
     this.ballMeshes = new Map();
   }
 
+  _computeOptimalFov() {
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    if (aspect < 1) return 54;        // Portrait phone / iPad
+    if (aspect < 1.55) return 52;     // iPad / 4:3 Tablet Landscape (wider natural view)
+    return 46;                        // Wide 16:9+ Landscape phone / desktop
+  }
+
   onResize() {
-    const isPortrait = window.innerHeight >= window.innerWidth;
-    this.camera.fov = isPortrait ? 54 : 44;
-    this.camera.aspect = window.innerWidth / window.innerHeight;
+    this.camera.fov = this._computeOptimalFov();
+    this.camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.deviceOrient.screenAngle = window.screen?.orientation?.angle ?? window.orientation ?? 0;
   }
 
   rebuildTable(sizeKey, themeKey) {
