@@ -1,39 +1,48 @@
 @echo off
-chcp 65001 >nul
-title SnookerDSSi — AR Visual Anchor Server
+setlocal
+cd /d "%~dp0"
+
 echo =========================================================
-echo   SnookerDSSi AR Visual Anchor Server (Windows Edition)
+echo   SnookerDSSi AR Visual Anchor Server - Windows Edition
 echo =========================================================
 echo.
 
+set "PY_CMD="
 where python >nul 2>nul
-if %errorlevel% neq 0 (
-  echo [ERROR] ไม่พบ Python ในเครื่อง กรุณาติดตั้ง Python 3.10+ จาก https://www.python.org
-  pause
-  exit /b 1
+if not errorlevel 1 set "PY_CMD=python"
+if not defined PY_CMD (
+    where py >nul 2>nul
+    if not errorlevel 1 set "PY_CMD=py -3"
 )
 
-if not exist ".venv" (
-  echo [1/3] กำลังสร้าง Virtual Environment (.venv)...
-  python -m venv .venv
+if not defined PY_CMD (
+    echo [ERROR] Python not found. Please install Python 3.10+ and check "Add Python to PATH".
+    pause
+    exit /b 1
 )
 
-echo [2/3] กำลังติดตั้งไลบรารี (FastAPI + OpenCV)...
-call .venv\Scripts\activate.bat
-pip install --quiet --upgrade pip
-pip install --quiet -r requirements.txt
+if not exist ".venv\Scripts\python.exe" (
+    echo [1/3] Creating Python virtual environment...
+    %PY_CMD% -m venv .venv
+    if errorlevel 1 (
+        echo [ERROR] Failed to create virtual environment.
+        pause
+        exit /b 1
+    )
+)
+
+echo [2/3] Installing dependencies...
+".venv\Scripts\python.exe" -m pip install --upgrade pip -q
+".venv\Scripts\python.exe" -m pip install -r requirements.txt
+if errorlevel 1 (
+    echo [ERROR] Failed to install packages.
+    pause
+    exit /b 1
+)
 
 echo.
-echo [3/3] กำลังเปิดเซิร์ฟเวอร์ที่ http://localhost:8765
+echo [3/3] Starting AR Visual Anchor Server on 0.0.0.0:8765 ...
+echo Open another terminal and run: cloudflared tunnel --url localhost:8765
 echo.
-echo =========================================================
-echo  วิธีให้มือถือเชื่อมต่อผ่าน HTTPS (ฟรี):
-echo  เปิด Command Prompt อีกหน้าต่างแล้วรันคำสั่งนี้:
-echo    cloudflared tunnel --url http://localhost:8765
-echo  แล้วคัดลอกลิงก์ https://xxxx.trycloudflare.com
-echo  ไปวางในช่อง "AR Server URL" ในเกม SnookerDSSi!
-echo =========================================================
-echo.
-
-uvicorn main:app --host 0.0.0.0 --port 8765
+".venv\Scripts\python.exe" -m uvicorn main:app --host 0.0.0.0 --port 8765
 pause
