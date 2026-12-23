@@ -5,6 +5,14 @@ import { computeBotShot } from './bot.js';
 import { SnookerScene } from './scene.js';
 import { NetworkManager } from './network.js';
 import { sound } from './audio.js';
+import {
+  getSavedServerUrl,
+  saveServerUrl,
+  captureCameraFrame,
+  checkServerHealth,
+  registerHostVisualAnchor,
+  localizeGuestVisualAnchor,
+} from './arAnchorClient.js';
 
 // =========================================================
 // Application State
@@ -26,10 +34,12 @@ const state = {
   spinX: 0,
   spinY: 0,
 
-  // Shared 2-Device AR Anchor state
+  // Shared 2-Device AR Anchor & Visual Server state
   compassHeading: null,
   hostAnchorLocked: false,
   guestAnchorSynced: false,
+  arServerUrl: getSavedServerUrl(),
+  cloudAnchorRegistered: false,
   lastAimBroadcast: 0,
 
   // Runtime
@@ -172,9 +182,28 @@ function updateHUD() {
 
 function updateCalibrationAnchorUI() {
   const syncBtn = $('btn-sync-anchor');
+  const cloudBtn = $('btn-cloud-anchor');
   const reticle = $('ar-reticle');
   const reticleLabel = $('reticle-label');
   const instruction = $('cal-instruction');
+
+  const hasServer = Boolean(state.arServerUrl);
+  if (cloudBtn) {
+    cloudBtn.classList.toggle('hidden', state.mode !== 'online' || !hasServer);
+    if (state.mode === 'online' && hasServer) {
+      if (net.role === 'host') {
+        cloudBtn.textContent = state.cloudAnchorRegistered ? '✅ บันทึกภาพ AR Server แล้ว' : '☁️ บันทึกภาพห้อง AR Server';
+        cloudBtn.classList.toggle('synced', state.cloudAnchorRegistered);
+      } else {
+        cloudBtn.textContent = state.guestAnchorSynced
+          ? '✅ ซิงก์ AR Server แล้ว'
+          : state.cloudAnchorRegistered
+          ? '☁️ ซิงก์ภาพห้อง AR Server'
+          : '⏳ รอ Host บันทึกภาพ AR Server';
+        cloudBtn.classList.toggle('synced', state.guestAnchorSynced);
+      }
+    }
+  }
 
   if (state.mode === 'online') {
     syncBtn.classList.remove('hidden');
@@ -542,6 +571,8 @@ net.on('connected', ({ role, roomCode }) => {
       sizeKey: state.sizeKey,
       themeKey: state.themeKey,
       redCount: state.redCount,
+      arServerUrl: state.arServerUrl,
+      cloudAnchorRegistered: state.cloudAnchorRegistered,
     });
     if (state.hostAnchorLocked) {
       net.send('ANCHOR_LOCK', {
@@ -560,9 +591,26 @@ net.on('connected', ({ role, roomCode }) => {
 net.on('ROOM_CONFIG', (cfg) => {
   state.mode = 'online';
   state.redCount = cfg.redCount;
+  if (cfg.arServerUrl) {
+    state.arServerUrl = saveServerUrl(cfg.arServerUrl);
+    const inp = $('input-ar-server');
+    if (inp) inp.value = state.arServerUrl;
+  }
+  if (cfg.cloudAnchorRegistered) {
+    state.cloudAnchorRegistered = true;
+  }
   applySize(cfg.sizeKey);
   applyTheme(cfg.themeKey);
+  updateCalibrationAnchorUI();
   showToast(`ซิงก์โต๊ะ ${TABLE_SIZES[cfg.sizeKey].label} (${cfg.redCount} แดง) จาก Host แล้ว`);
+});
+
+net.on('CLOUD_ANCHOR_READY', ({ arServerUrl, keypoints }) => {
+  if (arServerUrl) state.arServerUrl = saveServerUrl(arServerUrl);
+  state.cloudAnchorRegistered = true;
+  state.hostAnchorLocked = true;
+  updateCalibrationAnchorUI();
+  showToast(`☁️ Host บันทึกภาพห้องแล้ว (${keypoints} จุด) — กด "☁️ ซิงก์ภาพห้อง AR Server" ได้เลย!`, 3800);
 });
 
 net.on('ANCHOR_LOCK', (anchor) => {
@@ -587,7 +635,7 @@ net.on('ANCHOR_SYNCED', () => {
 });
 
 net.on('START_MATCH', (anchor) => {
-  if (anchor) {
+  if (anchor && !state.guestAnchorSynced) {
     scene3D.applySharedAnchor(anchor);
     state.hostAnchorLocked = true;
     state.guestAnchorSynced = true;
@@ -863,6 +911,120 @@ $('btn-sync-anchor').addEventListener('click', () => {
   }
 });
 
+$('input-ar-server')?.addEventListener('change', (e) => {
+  state.arServerUrl = saveServerUrl(e.target.value);
+  e.target.value = state.arServerUrl;
+  updateCalibrationAnchorUI();
+});
+
+$('btn-test-server')?.addEventListener('click', async () => {
+  const raw = $('input-ar-server')?.value || '';
+  const url = saveServerUrl(raw);
+  state.arServerUrl = url;
+  const statusEl = $('ar-server-status');
+  if (!url) {
+    statusEl.textContent = 'กรุณาวางลิงก์ https://xxxx.trycloudflare.com จากคอมก่อน';
+    return;
+  }
+  statusEl.textContent = '⏳ กำลังทดสอบการเชื่อมต่อ AR Server...';
+  try {
+    const info = await checkServerHealth(url);
+    statusEl.textContent = `✅ เชื่อมต่อสำเร็จ (${info.engine || 'AR Server'})`;
+    showToast('☁️ เชื่อมต่อ AR Visual Server สำเร็จ!', 2600);
+  } catch (err) {
+    statusEl.textContent = `❌ เชื่อมต่อไม่ได้: ${err.message}`;
+    showToast('เชื่อมต่อ AR Server ไม่ได้ ตรวจดูว่าคอมเปิด start_windows.bat และ cloudflared อยู่', 3800);
+  }
+  updateCalibrationAnchorUI();
+});
+
+$('btn-cloud-anchor')?.addEventListener('click', async () => {
+  if (!state.arServerUrl) {
+    showToast('ยังไม่ได้ใส่ลิงก์ AR Server ในหน้าตั้งค่า');
+    return;
+  }
+  if (!scene3D.arActive) {
+    const ok = await scene3D.startCameraPassthrough();
+    updateARButtons(ok);
+    if (!ok) {
+      showToast('ต้องเปิดกล้อง AR ก่อนเพื่อถ่ายภาพห้องส่งให้ AR Server', 3200);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  const frameB64 = captureCameraFrame(videoEl, 640);
+  if (!frameB64) {
+    showToast('ยังไม่สามารถจับภาพจากกล้องได้ ลองรอ 1 วินาทีแล้วกดใหม่');
+    return;
+  }
+
+  const btn = $('btn-cloud-anchor');
+  btn.disabled = true;
+  await ensureOrientationPermission();
+  const camPose = scene3D.getCameraWorldPose();
+
+  try {
+    if (net.role === 'host') {
+      btn.textContent = '⏳ กำลังส่งภาพห้อง...';
+      const distance = parseFloat($('cal-dist-slider').value) || 2.3;
+      const anchor = {
+        headingDeg: state.compassHeading ?? 0,
+        rotY: scene3D.tablePose.rotY,
+        distance,
+        sizeKey: state.sizeKey,
+        themeKey: state.themeKey,
+        redCount: state.redCount,
+      };
+      const res = await registerHostVisualAnchor(state.arServerUrl, {
+        room_code: net.roomCode || 'SOLO',
+        image_b64: frameB64,
+        fov_deg: camPose.fov_deg,
+        table_pose: anchor,
+        camera_pose: camPose,
+      });
+      if (!res.ok) {
+        showToast(res.message || 'บันทึกภาพห้องไม่สำเร็จ', 3800);
+      } else {
+        scene3D.applySharedAnchor(anchor);
+        state.hostAnchorLocked = true;
+        state.cloudAnchorRegistered = true;
+        if (net.connected) {
+          net.send('ANCHOR_LOCK', anchor);
+          net.send('CLOUD_ANCHOR_READY', {
+            arServerUrl: state.arServerUrl,
+            keypoints: res.keypoints_count,
+          });
+        }
+        showToast(`☁️ บันทึกภาพห้องสำเร็จ (${res.keypoints_count} จุด, ${res.elapsed_ms}ms) — ให้เพื่อนกดซิงก์ได้เลย!`, 3600);
+      }
+    } else {
+      btn.textContent = '⏳ กำลังจับคู่ภาพห้อง...';
+      const res = await localizeGuestVisualAnchor(state.arServerUrl, {
+        room_code: net.roomCode,
+        image_b64: frameB64,
+        fov_deg: camPose.fov_deg,
+        camera_pose: camPose,
+      });
+      if (!res.ok || !res.matched) {
+        showToast(res.message || 'จับคู่ภาพห้องยังไม่สำเร็จ ลองส่องมุมเดียวกับหัวห้องแล้วกดใหม่', 4000);
+      } else {
+        scene3D.applyVisualAnchorResult(res);
+        state.hostAnchorLocked = true;
+        state.guestAnchorSynced = true;
+        if (net.connected) {
+          net.send('ANCHOR_SYNCED', { via: 'visual-server', inliers: res.inliers });
+        }
+        showToast(`🔒 ซิงก์ภาพห้องสำเร็จ! (${res.inliers} จุดตรงกัน, แม่นยำ ${Math.round(res.confidence * 100)}%)`, 3800);
+      }
+    }
+  } catch (err) {
+    showToast(`AR Server Error: ${err.message}`, 3800);
+  } finally {
+    btn.disabled = false;
+    updateCalibrationAnchorUI();
+  }
+});
+
 $('btn-create-start').addEventListener('click', async () => {
   sound.unlock();
   await ensureOrientationPermission();
@@ -1117,6 +1279,9 @@ applyTheme(state.themeKey);
 applySize(state.sizeKey);
 state.balls = createInitialBalls(state.sizeKey, state.redCount);
 scene3D.syncBalls(state.balls);
+if (state.arServerUrl && $('input-ar-server')) {
+  $('input-ar-server').value = state.arServerUrl;
+}
 setScreen('setup');
 
 const urlJoin = new URLSearchParams(window.location.search).get('join');

@@ -266,6 +266,25 @@ html, body {
   background: rgba(34, 197, 94, 0.24); border: 1px solid #22c55e; color: #86efac; box-shadow: none;
 }
 
+.btn-cloud {
+  cursor: pointer; font-weight: 700; border: none; pointer-events: auto;
+  padding: 10px 14px; border-radius: 12px;
+  background: linear-gradient(135deg, #7c3aed, #a855f7);
+  color: #fff; font-size: 12px; box-shadow: 0 4px 16px rgba(168, 85, 247, 0.45);
+  transition: transform 0.12s ease, opacity 0.15s ease;
+}
+.btn-cloud:active { transform: scale(0.97); }
+.btn-cloud.synced {
+  background: rgba(34, 197, 94, 0.24); border: 1px solid #22c55e; color: #86efac; box-shadow: none;
+}
+.btn-cloud:disabled { opacity: 0.6; cursor: wait; }
+
+.ar-server-box {
+  margin-top: 6px; padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex; flex-direction: column; gap: 5px;
+}
+
 .btn-lock {
   padding: 10px 16px; border-radius: 12px;
   background: linear-gradient(135deg, #16a34a, #22c55e);

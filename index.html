@@ -70,6 +70,14 @@
                 <button id="btn-join-room" class="btn-secondary">เข้าห้อง</button>
               </div>
               <p class="hint-text">หรือกด "สร้างห้อง" ด้านล่างเพื่อรับรหัสและ QR Code ให้เพื่อนสแกน</p>
+              <div class="ar-server-box">
+                <label class="sub-label" for="input-ar-server">☁️ AR Visual Server (ไม่บังคับ — ลิงก์ Cloudflare Tunnel จากคอม Windows):</label>
+                <div class="join-row">
+                  <input id="input-ar-server" type="url" placeholder="https://xxxx.trycloudflare.com" style="text-transform:none;" />
+                  <button id="btn-test-server" class="btn-secondary" type="button">ทดสอบ</button>
+                </div>
+                <span id="ar-server-status" class="hint-text">ยังไม่ได้เชื่อมต่อ (ใส่แค่เครื่องหัวห้อง ระบบส่งต่อให้เพื่อนอัตโนมัติ)</span>
+              </div>
             </div>
           </div>
 
@@ -188,6 +196,7 @@
           </div>
         </div>
 
+        <button id="btn-cloud-anchor" class="btn-cloud hidden">☁️ ซิงก์ผ่าน AR Server</button>
         <button id="btn-sync-anchor" class="btn-sync hidden">📍 ล็อกจุดร่วมกัน</button>
         <button id="btn-lock-play" class="btn-lock">🔒 ล็อกโต๊ะ & เริ่มเล่น</button>
       </footer>

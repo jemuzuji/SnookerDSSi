@@ -913,6 +913,98 @@ export class SnookerScene {
   }
 
   /**
+   * Returns current camera world pose (position + quaternion + vertical FOV)
+   * for sending to the AR Visual Anchor Server.
+   */
+  getCameraWorldPose() {
+    const cam = this.webXRSession ? this.renderer.xr.getCamera() : this.camera;
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    cam.getWorldPosition(pos);
+    cam.getWorldQuaternion(quat);
+    return {
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      qx: quat.x,
+      qy: quat.y,
+      qz: quat.z,
+      qw: quat.w,
+      fov_deg: this.camera.fov || 54,
+    };
+  }
+
+  /**
+   * Applies the 6DoF relative pose computed by the AR Visual Anchor Server
+   * so Guest's table sits at the exact same physical room spot & heading as Host.
+   */
+  applyVisualAnchorResult(result) {
+    if (!result || !result.matched) return;
+    const hostAnchor = result.host_anchor || {};
+    const deltaYaw = Number(result.delta_yaw_rad) || 0;
+    const relT = Array.isArray(result.relative_translation) ? result.relative_translation : [0, 0, 0];
+    const baseDist = Number(hostAnchor.distance) || this.sharedAnchor.distance || 2.3;
+
+    this.sharedAnchor = {
+      ...this.sharedAnchor,
+      ...hostAnchor,
+      distance: baseDist,
+      locked: true,
+    };
+    this.worldLocked = true;
+
+    if (this.webXRSession) {
+      const xrCam = this.renderer.xr.getCamera();
+      const camPos = new THREE.Vector3();
+      const fwd = new THREE.Vector3(0, 0, -1);
+      xrCam.getWorldPosition(camPos);
+      fwd.applyQuaternion(xrCam.quaternion);
+      fwd.y = 0;
+      if (fwd.lengthSq() < 0.001) fwd.set(0, 0, -1);
+      fwd.normalize();
+
+      const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+      const tx = Number(relT[0]) || 0;
+      const tz = Number(relT[2]) || 0;
+
+      this.tablePose.x = camPos.x + fwd.x * (baseDist - tz) - right.x * tx;
+      this.tablePose.y = this.xrHasHit ? this.xrLastHitPos.y : 0;
+      this.tablePose.z = camPos.z + fwd.z * (baseDist - tz) - right.z * tx;
+      this.tablePose.rotY = (Number(hostAnchor.rotY) || 0) - deltaYaw;
+      this.xrPlaced = true;
+      this.xrReticle.visible = false;
+      this.setCalibrationVisible(false);
+      this.applyTablePose();
+      return;
+    }
+
+    // Camera Passthrough + 60fps Gyroscope World-Lock alignment
+    this.tablePose.x = 0;
+    this.tablePose.y = 0;
+    this.tablePose.z = 0;
+    this.tablePose.rotY = Number(hostAnchor.rotY) || 0;
+    this.applyTablePose();
+
+    if (this.deviceOrient.hasGyro) {
+      this.deviceOrient.yawOffsetRad = 0;
+      const rawFwd = this._getHorizontalForwardXZ();
+      const rawYaw = Math.atan2(-rawFwd.x, -rawFwd.z);
+      this.deviceOrient.yawOffsetRad = -deltaYaw - rawYaw;
+
+      const fwd = this._getHorizontalForwardXZ();
+      const rightX = -fwd.z;
+      const rightZ = fwd.x;
+      const tx = Number(relT[0]) || 0;
+      const tz = Number(relT[2]) || 0;
+
+      this.playerWalkPos.x = -fwd.x * (baseDist - tz) + rightX * tx;
+      this.playerWalkPos.y = 1.52;
+      this.playerWalkPos.z = -fwd.z * (baseDist - tz) + rightZ * tx;
+      this._camPosSmooth.set(this.playerWalkPos.x, this.playerWalkPos.y, this.playerWalkPos.z);
+    }
+  }
+
+  /**
    * Allows re-scanning the floor to move the WebXR table to a new location.
    */
   unlockWebXRTable() {
