@@ -271,9 +271,9 @@
           <input id="fine-aim-slider" type="range" min="-15" max="15" step="0.1" value="0" />
         </div>
 
-        <div class="spin-widget glass-card">
-          <span class="widget-title">SPIN</span>
-          <div class="spin-ball" id="spin-ball" title="แตะเพื่อเลือกจุดกระทบลูกขาว">
+        <div class="spin-widget glass-card" id="spin-widget-trigger" style="cursor:pointer;" title="แตะเพื่อขยายเลือกจุดกระทบแบบละเอียด">
+          <span class="widget-title">SPIN 🔍</span>
+          <div class="spin-ball" id="spin-ball">
             <div class="spin-cross-h"></div>
             <div class="spin-cross-v"></div>
             <div class="spin-dot" id="spin-dot"></div>
@@ -322,6 +322,25 @@
         <div class="modal-actions">
           <button id="btn-rematch" class="btn-primary">🔄 เล่นเฟรมใหม่</button>
           <button id="btn-back-lobby" class="btn-secondary">กลับหน้าตั้งค่า</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Expandable High-Precision Cue-Ball Spin Picker Modal -->
+    <div id="modal-spin" class="modal-overlay hidden">
+      <div class="modal-card glass-card spin-modal-card">
+        <h3>🎯 เลือกจุดแทงลูกขาว</h3>
+        <p id="spin-readout" class="spin-readout">แทงกลางลูก (Stun)</p>
+        <div class="spin-ball-large" id="spin-ball-large">
+          <div class="spin-ring r-outer"></div>
+          <div class="spin-ring r-mid"></div>
+          <div class="spin-cross-h"></div>
+          <div class="spin-cross-v"></div>
+          <div class="spin-dot-large" id="spin-dot-large"></div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-spin-modal-reset" class="btn-secondary">กลางลูก</button>
+          <button id="btn-spin-modal-done" class="btn-primary">ตกลง</button>
         </div>
       </div>
     </div>

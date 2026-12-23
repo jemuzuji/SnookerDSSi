@@ -337,6 +337,45 @@ html, body {
 .spin-dot { position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; border-radius: 50%; background: #e11d48; border: 2px solid #fff; transform: translate(-50%, -50%); pointer-events: none; }
 .spin-reset { background: rgba(255, 255, 255, 0.1); border: none; color: #cbd5e1; font-size: 10px; font-weight: 700; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
 
+/* Expandable Large Spin Picker Modal */
+.spin-modal-card { max-width: 310px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.spin-readout { font-size: 13px; font-weight: 600; color: #38bdf8; margin: 0; min-height: 20px; }
+.spin-ball-large {
+  width: 220px;
+  height: 220px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #f1f5f9 55%, #cbd5e1 85%, #94a3b8 100%);
+  box-shadow: inset -10px -12px 24px rgba(15, 23, 42, 0.35), 0 8px 28px rgba(0, 0, 0, 0.45);
+  position: relative;
+  touch-action: none;
+  cursor: crosshair;
+  margin: 6px 0;
+}
+.spin-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px dashed rgba(15, 23, 42, 0.22);
+  pointer-events: none;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.spin-ring.r-outer { width: 82%; height: 82%; }
+.spin-ring.r-mid { width: 45%; height: 45%; }
+.spin-dot-large {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ef4444, #b91c1c);
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
 /* ================= MODALS ================= */
 .modal { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.68); display: flex; align-items: center; justify-content: center; padding: 16px; pointer-events: auto; }
 .modal-card { width: min(380px, 100%); padding: 20px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }

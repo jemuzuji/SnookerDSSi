@@ -697,43 +697,77 @@ powerTrack.addEventListener('pointermove', (e) => {
 });
 powerTrack.addEventListener('pointerup', () => { draggingPower = false; });
 
-// Spin Ball Selector
+// Spin Ball Selector (Tap to expand into high-precision 220px cue ball!)
 const spinBall = $('spin-ball');
 const spinDot = $('spin-dot');
-let draggingSpin = false;
+const spinBallLarge = $('spin-ball-large');
+const spinDotLarge = $('spin-dot-large');
+const spinReadout = $('spin-readout');
+const modalSpin = $('modal-spin');
+let draggingSpinLarge = false;
 
-function updateSpinFromPointer(clientX, clientY) {
-  const rect = spinBall.getBoundingClientRect();
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  const r = rect.width / 2 - 8;
-  let dx = (clientX - cx) / r;
-  let dy = (clientY - cy) / r;
+function formatSpinReadout(sx, sy) {
+  const parts = [];
+  const pctY = Math.round(Math.abs(sy) * 100);
+  const pctX = Math.round(Math.abs(sx) * 100);
+  if (pctY >= 10) {
+    parts.push(sy > 0 ? `ฟอลโลว์ตามลูก ${pctY}%` : `สกรูถอยหลัง ${pctY}%`);
+  }
+  if (pctX >= 10) {
+    parts.push(sx > 0 ? `ไซด์ขวา ${pctX}%` : `ไซด์ซ้าย ${pctX}%`);
+  }
+  return parts.length ? parts.join(' • ') : 'แทงกลางลูก (Stun)';
+}
+
+function setSpinValues(dx, dy) {
   const dist = Math.hypot(dx, dy);
   if (dist > 1) { dx /= dist; dy /= dist; }
   state.spinX = dx;
   state.spinY = -dy;
-  spinDot.style.left = `${50 + dx * 38}%`;
-  spinDot.style.top = `${50 + dy * 38}%`;
+  const leftPct = `${50 + dx * 39}%`;
+  const topPct = `${50 + dy * 39}%`;
+  spinDot.style.left = leftPct;
+  spinDot.style.top = topPct;
+  spinDotLarge.style.left = leftPct;
+  spinDotLarge.style.top = topPct;
+  spinReadout.textContent = formatSpinReadout(state.spinX, state.spinY);
 }
 
-spinBall.addEventListener('pointerdown', (e) => {
-  e.stopPropagation();
-  draggingSpin = true;
-  spinBall.setPointerCapture(e.pointerId);
-  updateSpinFromPointer(e.clientX, e.clientY);
-});
-spinBall.addEventListener('pointermove', (e) => {
-  if (!draggingSpin) return;
-  updateSpinFromPointer(e.clientX, e.clientY);
-});
-spinBall.addEventListener('pointerup', () => { draggingSpin = false; });
+function updateSpinFromElement(el, clientX, clientY) {
+  const rect = el.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const r = rect.width * 0.39;
+  setSpinValues((clientX - cx) / r, (clientY - cy) / r);
+}
 
-$('btn-spin-reset').addEventListener('click', () => {
-  state.spinX = 0;
-  state.spinY = 0;
-  spinDot.style.left = '50%';
-  spinDot.style.top = '50%';
+// Tapping the small HUD spin ball expands the large high-precision cue ball modal
+$('spin-widget-trigger').addEventListener('click', (e) => {
+  if (e.target.id === 'btn-spin-reset') return;
+  e.stopPropagation();
+  modalSpin.classList.remove('hidden');
+});
+
+spinBallLarge.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  draggingSpinLarge = true;
+  spinBallLarge.setPointerCapture(e.pointerId);
+  updateSpinFromElement(spinBallLarge, e.clientX, e.clientY);
+});
+spinBallLarge.addEventListener('pointermove', (e) => {
+  if (!draggingSpinLarge) return;
+  updateSpinFromElement(spinBallLarge, e.clientX, e.clientY);
+});
+spinBallLarge.addEventListener('pointerup', () => { draggingSpinLarge = false; });
+
+$('btn-spin-reset').addEventListener('click', (e) => {
+  e.stopPropagation();
+  setSpinValues(0, 0);
+});
+$('btn-spin-modal-reset').addEventListener('click', () => setSpinValues(0, 0));
+$('btn-spin-modal-done').addEventListener('click', () => modalSpin.classList.add('hidden'));
+modalSpin.addEventListener('click', (e) => {
+  if (e.target === modalSpin) modalSpin.classList.add('hidden');
 });
 
 $('fine-aim-slider').addEventListener('input', (e) => {

@@ -13,14 +13,14 @@ import { sound } from './audio.js';
 const SUBSTEPS = 12;
 const GRAVITY = 9.81;
 
-const MU_SLIDE = 0.21;
-const MU_ROLL = 0.0155;
-const MU_SPIN_DECAY = 0.32;
+const MU_SLIDE = 0.22;
+const MU_ROLL = 0.022;
+const MU_SPIN_DECAY = 0.45;
 const MU_BALL_BALL = 0.055;
 const RESTITUTION_BALL = 0.945;
 const RESTITUTION_CUSHION = 0.78;
-const STOP_SPEED = 0.012;
-const STOP_OMEGA = 0.15;
+const STOP_SPEED = 0.018;
+const STOP_OMEGA = 0.5;
 const MAX_SHOT_SPEED = 5.6;
 
 export class SnookerPhysics {
@@ -145,10 +145,12 @@ export class SnookerPhysics {
         const slipSpeed = Math.hypot(ux, uz);
         const speed = Math.hypot(b.vx, b.vz);
 
-        if (slipSpeed > 0.025) {
+        if (slipSpeed > 0.035) {
           const nx = ux / slipSpeed;
           const nz = uz / slipSpeed;
-          const dv = MU_SLIDE * GRAVITY * subDt;
+          // Cap dv so sliding friction never overshoots and oscillates around zero slip
+          const maxDv = slipSpeed / 3.5;
+          const dv = Math.min(MU_SLIDE * GRAVITY * subDt, maxDv);
 
           b.vx -= nx * dv;
           b.vz -= nz * dv;
@@ -163,7 +165,7 @@ export class SnookerPhysics {
             b.vz += (b.vx / speed) * swerve;
           }
         } else if (speed > STOP_SPEED) {
-          const aRoll = (MU_ROLL * GRAVITY + speed * 0.035) * subDt;
+          const aRoll = (MU_ROLL * GRAVITY + speed * 0.06) * subDt;
           if (speed <= aRoll) {
             b.vx = 0;
             b.vz = 0;
@@ -176,15 +178,16 @@ export class SnookerPhysics {
             b.wx = -b.vz / BALL_RADIUS;
             b.wz = b.vx / BALL_RADIUS;
           }
-        } else if (Math.abs(b.wx) < STOP_OMEGA && Math.abs(b.wz) < STOP_OMEGA) {
+        } else {
+          // Dead-zone fix: when both slip and linear speed are below stop threshold, cleanly halt!
           b.vx = 0;
           b.vz = 0;
           b.wx = 0;
           b.wz = 0;
         }
 
-        if (Math.abs(b.wy) > 0.05) {
-          b.wy *= Math.max(0, 1 - MU_SPIN_DECAY * subDt * 3.5);
+        if (Math.abs(b.wy) > 0.08) {
+          b.wy *= Math.max(0, 1 - MU_SPIN_DECAY * subDt * 4.5);
         } else {
           b.wy = 0;
         }
@@ -201,14 +204,16 @@ export class SnookerPhysics {
           const dz = p.z - b.z;
           const dist = Math.hypot(dx, dz);
 
-          if (dist < p.r * 1.32 && dist > 1e-4) {
-            const pullFactor = 1 - dist / (p.r * 1.32);
-            const pullAccel = 4.6 * pullFactor * subDt;
+          // Only pull when ball is moving or clearly past the lip (prevents jaw-bumper oscillation)
+          const bSpeed = Math.hypot(b.vx, b.vz);
+          if (dist < p.r * 1.18 && dist > 1e-4 && (bSpeed > 0.025 || dist < p.r * 1.04)) {
+            const pullFactor = 1 - dist / (p.r * 1.18);
+            const pullAccel = 4.2 * pullFactor * subDt;
             b.vx += (dx / dist) * pullAccel;
             b.vz += (dz / dist) * pullAccel;
           }
 
-          if (dist < p.r * 0.96) {
+          if (dist < p.r * 1.0) {
             b.potted = true;
             b.vx = 0;
             b.vz = 0;
