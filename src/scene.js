@@ -74,7 +74,13 @@ export class SnookerScene {
     // Cue animation state
     this.cueStrikeAnim = 0;
 
+    // Cached procedural textures per theme + pocket drop animations
+    this._textureCache = new Map();
+    this.droppingBalls = new Map();
+    this._prevPotted = new Map();
+
     this._initRenderer();
+    this._initStudioEnvironment();
     this._initLighting();
     this._initGroups();
     this.rebuildTable(this.sizeKey, this.themeKey);
@@ -103,7 +109,7 @@ export class SnookerScene {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.1;
     this.renderer.xr.enabled = true;
 
     window.addEventListener('resize', () => this.onResize());
@@ -115,23 +121,63 @@ export class SnookerScene {
     });
   }
 
+  /**
+   * Generates a lightweight procedural snooker-hall studio environment map
+   * so brass pocket plates, lacquered rails, and glossy balls show realistic reflections.
+   */
+  _initStudioEnvironment() {
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0x0b1019);
+
+      const canopyMat = new THREE.MeshBasicMaterial({ color: 0xfff8e7 });
+      const canopy1 = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 5.2), canopyMat);
+      canopy1.position.set(0, 4.2, 0);
+      canopy1.rotation.x = Math.PI / 2;
+      envScene.add(canopy1);
+
+      const accentMat = new THREE.MeshBasicMaterial({ color: 0x3b82f6 });
+      const side1 = new THREE.Mesh(new THREE.PlaneGeometry(6, 2), accentMat);
+      side1.position.set(5, 1.5, 0);
+      side1.rotation.y = -Math.PI / 2;
+      envScene.add(side1);
+
+      const warmMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+      const side2 = new THREE.Mesh(new THREE.PlaneGeometry(6, 2), warmMat);
+      side2.position.set(-5, 1.2, 0);
+      side2.rotation.y = Math.PI / 2;
+      envScene.add(side2);
+
+      const envRT = pmrem.fromScene(envScene, 0.04);
+      this.scene.environment = envRT.texture;
+      if ('environmentIntensity' in this.scene) {
+        this.scene.environmentIntensity = 0.58;
+      }
+      pmrem.dispose();
+    } catch (err) {
+      console.warn('PMREM studio env skipped:', err);
+    }
+  }
+
   _initLighting() {
-    this.hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.85);
+    this.hemiLight = new THREE.HemisphereLight(0xfdfbf7, 0x162032, 0.72);
     this.scene.add(this.hemiLight);
 
-    this.spotLight1 = new THREE.SpotLight(0xfffbeb, 3.2, 12, Math.PI / 2.6, 0.45, 1.2);
-    this.spotLight1.position.set(0, 3.1, -0.7);
+    this.spotLight1 = new THREE.SpotLight(0xfffbeb, 4.2, 13, Math.PI / 2.35, 0.42, 1.15);
+    this.spotLight1.position.set(0, 3.15, -0.55);
     this.spotLight1.castShadow = true;
-    this.spotLight1.shadow.mapSize.set(1024, 1024);
-    this.spotLight1.shadow.bias = -0.0005;
+    this.spotLight1.shadow.mapSize.set(2048, 2048);
+    this.spotLight1.shadow.bias = -0.00035;
+    this.spotLight1.shadow.normalBias = 0.012;
     this.scene.add(this.spotLight1);
 
-    this.spotLight2 = new THREE.PointLight(0xfffbeb, 1.4, 9);
-    this.spotLight2.position.set(0, 2.7, 0.9);
+    this.spotLight2 = new THREE.PointLight(0xfff6dc, 1.85, 9.5, 1.3);
+    this.spotLight2.position.set(0, 2.65, 0.85);
     this.scene.add(this.spotLight2);
 
-    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.55);
-    this.rimLight.position.set(2.5, 2.2, 2.2);
+    this.rimLight = new THREE.DirectionalLight(0xbfdbfe, 0.48);
+    this.rimLight.position.set(2.8, 2.4, 2.2);
     this.scene.add(this.rimLight);
   }
 
@@ -197,6 +243,174 @@ export class SnookerScene {
     this.deviceOrient.screenAngle = window.screen?.orientation?.angle ?? window.orientation ?? 0;
   }
 
+  /**
+   * Procedural realistic Strachan wool baize, wood grain / carbon-fiber, and woven pocket net textures.
+   */
+  _getThemeAssets(themeKey, theme) {
+    if (this._textureCache.has(themeKey)) {
+      return this._textureCache.get(themeKey);
+    }
+
+    // 1. Directional woven wool baize texture + micro-bump
+    const cCanvas = document.createElement('canvas');
+    cCanvas.width = 256;
+    cCanvas.height = 256;
+    const cCtx = cCanvas.getContext('2d');
+    const baseCol = new THREE.Color(theme.clothColor);
+    const r0 = Math.round(baseCol.r * 255);
+    const g0 = Math.round(baseCol.g * 255);
+    const b0 = Math.round(baseCol.b * 255);
+
+    cCtx.fillStyle = `rgb(${r0},${g0},${b0})`;
+    cCtx.fillRect(0, 0, 256, 256);
+
+    const imgData = cCtx.getImageData(0, 0, 256, 256);
+    const d = imgData.data;
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = 256;
+    bumpCanvas.height = 256;
+    const bCtx = bumpCanvas.getContext('2d');
+    const bData = bCtx.createImageData(256, 256);
+    const bd = bData.data;
+
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    for (let y = 0; y < 256; y++) {
+      const napStreak = Math.sin(y * 0.45) * 2.5;
+      for (let x = 0; x < 256; x++) {
+        const idx = (y * 256 + x) * 4;
+        const weave = (x + y) % 2 === 0 ? 1.8 : -1.8;
+        const grain = (rand() - 0.5) * 14 + weave + napStreak;
+        d[idx] = Math.max(0, Math.min(255, r0 + grain * 0.65));
+        d[idx + 1] = Math.max(0, Math.min(255, g0 + grain));
+        d[idx + 2] = Math.max(0, Math.min(255, b0 + grain * 0.65));
+        d[idx + 3] = 255;
+
+        const bv = Math.max(0, Math.min(255, 128 + grain * 3.8));
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = bv;
+        bd[idx + 3] = 255;
+      }
+    }
+    cCtx.putImageData(imgData, 0, 0);
+    bCtx.putImageData(bData, 0, 0);
+
+    const clothMap = new THREE.CanvasTexture(cCanvas);
+    clothMap.wrapS = clothMap.wrapT = THREE.RepeatWrapping;
+    clothMap.repeat.set(2.4, 2.4);
+    clothMap.colorSpace = THREE.SRGBColorSpace;
+
+    const clothBump = new THREE.CanvasTexture(bumpCanvas);
+    clothBump.wrapS = clothBump.wrapT = THREE.RepeatWrapping;
+    clothBump.repeat.set(2.4, 2.4);
+
+    // 2. Wood grain (mahogany/oak) or Carbon-fiber weave (neon)
+    const wCanvas = document.createElement('canvas');
+    wCanvas.width = 256;
+    wCanvas.height = 256;
+    const wCtx = wCanvas.getContext('2d');
+    const wCol = new THREE.Color(theme.woodColor);
+    const wr = Math.round(wCol.r * 255);
+    const wg = Math.round(wCol.g * 255);
+    const wb = Math.round(wCol.b * 255);
+
+    if (themeKey === 'neon') {
+      wCtx.fillStyle = `rgb(${wr},${wg},${wb})`;
+      wCtx.fillRect(0, 0, 256, 256);
+      for (let y = 0; y < 256; y += 8) {
+        for (let x = 0; x < 256; x += 8) {
+          const shift = ((y / 8) % 2) * 4;
+          wCtx.fillStyle = 'rgba(255,255,255,0.09)';
+          wCtx.fillRect((x + shift) % 256, y, 4, 4);
+          wCtx.fillStyle = 'rgba(0,0,0,0.28)';
+          wCtx.fillRect((x + shift + 4) % 256, y + 4, 4, 4);
+        }
+      }
+    } else {
+      wCtx.fillStyle = `rgb(${wr},${wg},${wb})`;
+      wCtx.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 160; i++) {
+        const y = rand() * 256;
+        const alpha = 0.05 + rand() * 0.14;
+        const dark = rand() > 0.35;
+        wCtx.strokeStyle = dark
+          ? `rgba(18, 6, 2, ${alpha})`
+          : `rgba(255, 215, 165, ${alpha * 0.55})`;
+        wCtx.lineWidth = 0.8 + rand() * 2.2;
+        wCtx.beginPath();
+        wCtx.moveTo(0, y);
+        const wave = (rand() - 0.5) * 10;
+        wCtx.bezierCurveTo(85, y + wave, 170, y - wave, 256, y + (rand() - 0.5) * 4);
+        wCtx.stroke();
+      }
+    }
+
+    const woodMap = new THREE.CanvasTexture(wCanvas);
+    woodMap.wrapS = woodMap.wrapT = THREE.RepeatWrapping;
+    woodMap.repeat.set(2, 2);
+    woodMap.colorSpace = THREE.SRGBColorSpace;
+
+    // 3. Woven cotton/nylon hanging pocket net texture (alpha-cutout diamond mesh)
+    const nCanvas = document.createElement('canvas');
+    nCanvas.width = 128;
+    nCanvas.height = 128;
+    const nCtx = nCanvas.getContext('2d');
+    nCtx.clearRect(0, 0, 128, 128);
+    nCtx.strokeStyle = themeKey === 'neon' ? '#38bdf8' : '#e5d7b8';
+    nCtx.lineWidth = 4.2;
+    const step = 21.333;
+    for (let i = -128; i <= 256; i += step) {
+      nCtx.beginPath();
+      nCtx.moveTo(i, 0);
+      nCtx.lineTo(i + 128, 128);
+      nCtx.stroke();
+      nCtx.beginPath();
+      nCtx.moveTo(i, 0);
+      nCtx.lineTo(i - 128, 128);
+      nCtx.stroke();
+    }
+    const netMap = new THREE.CanvasTexture(nCanvas);
+    netMap.wrapS = netMap.wrapT = THREE.RepeatWrapping;
+    netMap.repeat.set(3, 2);
+    netMap.colorSpace = THREE.SRGBColorSpace;
+
+    const assets = { clothMap, clothBump, woodMap, netMap };
+    this._textureCache.set(themeKey, assets);
+    return assets;
+  }
+
+  /**
+   * Builds a sculpted, chamfered bar with beveled edges for rails, cushions, and aprons.
+   */
+  _createBeveledRail(w, h, l, mat, bevel = 0.006) {
+    const bw = Math.max(0.01, w - bevel * 2);
+    const bl = Math.max(0.01, l - bevel * 2);
+    const shape = new THREE.Shape();
+    shape.moveTo(-bw / 2, -bl / 2);
+    shape.lineTo(bw / 2, -bl / 2);
+    shape.lineTo(bw / 2, bl / 2);
+    shape.lineTo(-bw / 2, bl / 2);
+    shape.closePath();
+
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: Math.max(0.005, h - bevel * 2),
+      bevelEnabled: true,
+      bevelThickness: bevel,
+      bevelSize: bevel,
+      bevelSegments: 2,
+    });
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(0, -(h - bevel * 2) / 2, 0);
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
   rebuildTable(sizeKey, themeKey) {
     this.sizeKey = sizeKey;
     this.themeKey = themeKey;
@@ -204,6 +418,7 @@ export class SnookerScene {
     const geom = getTableGeometry(sizeKey);
     const spec = geom.spec;
     const theme = TABLE_THEMES[themeKey] || TABLE_THEMES.mahogany;
+    const assets = this._getThemeAssets(themeKey, theme);
 
     while (this.tableMeshGroup.children.length) {
       this.tableMeshGroup.remove(this.tableMeshGroup.children[0]);
@@ -215,39 +430,137 @@ export class SnookerScene {
     const H = spec.height;
     const playL = spec.playLength;
     const playW = spec.playWidth;
-    const railThick = 0.095;
-    const railHeight = 0.048;
-    const apronHeight = 0.17;
-    const outerW = playW + railThick * 2;
-    const outerL = playL + railThick * 2;
+    const halfW = playW / 2;
+    const halfL = playL / 2;
+    const cThick = 0.036;
+    const railThick = 0.092;
+    const railHeight = 0.052;
+    const apronHeight = 0.165;
+    const outerW = playW + (cThick + railThick) * 2;
+    const outerL = playL + (cThick + railThick) * 2;
 
-    // 1. Slate playing cloth
-    const clothGeo = new THREE.BoxGeometry(playW + 0.04, 0.04, playL + 0.04);
+    // Materials
     const clothMat = new THREE.MeshStandardMaterial({
-      color: theme.clothColor,
-      roughness: 0.85,
+      map: assets.clothMap,
+      bumpMap: assets.clothBump,
+      bumpScale: 0.0035,
+      roughness: 0.88,
       metalness: 0.02,
     });
+    const cushionMat = new THREE.MeshStandardMaterial({
+      color: theme.cushionColor,
+      map: assets.clothMap,
+      bumpMap: assets.clothBump,
+      bumpScale: 0.003,
+      roughness: 0.82,
+      metalness: 0.02,
+    });
+    const clothLipMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(theme.clothColor).multiplyScalar(0.68),
+      roughness: 0.92,
+    });
+    const woodMat = new THREE.MeshPhysicalMaterial({
+      map: assets.woodMap,
+      roughness: theme.woodRoughness,
+      metalness: theme.woodMetalness,
+      clearcoat: themeKey === 'neon' ? 0.35 : 0.62,
+      clearcoatRoughness: themeKey === 'oak' ? 0.32 : 0.18,
+    });
+    const darkApronMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(theme.woodColor).multiplyScalar(0.72),
+      map: assets.woodMap,
+      roughness: Math.min(1, theme.woodRoughness + 0.14),
+      metalness: theme.woodMetalness,
+    });
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: theme.trimColor,
+      roughness: 0.22,
+      metalness: 0.9,
+    });
+    const leatherMat = new THREE.MeshStandardMaterial({
+      color: themeKey === 'neon' ? 0x111827 : 0x22130d,
+      roughness: 0.52,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
+    const pocketWellMat = new THREE.MeshStandardMaterial({
+      color: 0x090605,
+      roughness: 0.92,
+      side: THREE.BackSide,
+    });
+    const pocketBottomMat = new THREE.MeshBasicMaterial({ color: 0x020202 });
+    const pocketNetMat = new THREE.MeshStandardMaterial({
+      map: assets.netMap,
+      transparent: true,
+      alphaTest: 0.18,
+      side: THREE.DoubleSide,
+      roughness: 0.85,
+    });
+
+    // =========================================================
+    // 1. REAL SLATE PLAYING BED WITH 6 PUNCHED POCKET HOLES
+    // =========================================================
+    const slabHalfW = halfW + cThick + railThick * 0.65;
+    const slabHalfL = halfL + cThick + railThick * 0.65;
+    const clothShape = new THREE.Shape();
+    clothShape.moveTo(-slabHalfW, -slabHalfL);
+    clothShape.lineTo(slabHalfW, -slabHalfL);
+    clothShape.lineTo(slabHalfW, slabHalfL);
+    clothShape.lineTo(-slabHalfW, slabHalfL);
+    clothShape.closePath();
+
+    // Punch 6 genuine circular holes right through the slate/cloth bed
+    for (const p of geom.pockets) {
+      const hole = new THREE.Path();
+      hole.absarc(p.x, -p.z, p.r * 1.03, 0, Math.PI * 2, true);
+      clothShape.holes.push(hole);
+    }
+
+    const slateDepth = 0.044;
+    const clothGeo = new THREE.ExtrudeGeometry(clothShape, {
+      depth: slateDepth,
+      bevelEnabled: false,
+      curveSegments: 28,
+    });
+    clothGeo.rotateX(-Math.PI / 2);
     const clothMesh = new THREE.Mesh(clothGeo, clothMat);
-    clothMesh.position.set(0, H - 0.02, 0);
+    clothMesh.position.set(0, H - slateDepth, 0);
     clothMesh.receiveShadow = true;
     this.tableMeshGroup.add(clothMesh);
 
-    // 2. Drawn Baulk line, D semi-circle, and spots
-    const lineMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.52 });
-    const lineY = H + 0.0012;
+    // Subtle dark AO shadow strips along inner cushion edges for depth
+    const aoMat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      transparent: true,
+      opacity: 0.18,
+      depthWrite: false,
+    });
+    const addShadowStrip = (w, l, x, z) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l), aoMat);
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(x, H + 0.0008, z);
+      this.tableMeshGroup.add(m);
+    };
 
-    const baulkPts = [
-      new THREE.Vector3(-playW / 2, lineY, geom.baulkZ),
-      new THREE.Vector3(playW / 2, lineY, geom.baulkZ),
-    ];
+    // =========================================================
+    // 2. BAULK LINE, D SEMI-CIRCLE & OFFICIAL SPOTS
+    // =========================================================
+    const lineMat = new THREE.LineBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.56 });
+    const lineY = H + 0.0014;
+
     this.tableMeshGroup.add(
-      new THREE.Line(new THREE.BufferGeometry().setFromPoints(baulkPts), lineMat)
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(-halfW, lineY, geom.baulkZ),
+          new THREE.Vector3(halfW, lineY, geom.baulkZ),
+        ]),
+        lineMat
+      )
     );
 
     const dPts = [];
-    for (let i = 0; i <= 36; i++) {
-      const a = (i / 36) * Math.PI;
+    for (let i = 0; i <= 40; i++) {
+      const a = (i / 40) * Math.PI;
       dPts.push(
         new THREE.Vector3(
           Math.cos(a) * geom.dRadius,
@@ -260,8 +573,8 @@ export class SnookerScene {
       new THREE.Line(new THREE.BufferGeometry().setFromPoints(dPts), lineMat)
     );
 
-    const spotGeo = new THREE.CircleGeometry(0.011, 16);
-    const spotMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 });
+    const spotGeo = new THREE.CircleGeometry(0.011, 18);
+    const spotMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.62 });
     for (const key of ['blue', 'pink', 'black', 'brown']) {
       const s = geom.spots[key];
       const dot = new THREE.Mesh(spotGeo, spotMat);
@@ -270,105 +583,294 @@ export class SnookerScene {
       this.tableMeshGroup.add(dot);
     }
 
-    // 3. Outer wooden/carbon rails & inner green cushions
-    const woodMat = new THREE.MeshStandardMaterial({
-      color: theme.woodColor,
-      roughness: theme.woodRoughness,
-      metalness: theme.woodMetalness,
-    });
-    const cushionMat = new THREE.MeshStandardMaterial({
-      color: theme.cushionColor,
-      roughness: 0.78,
-    });
+    // =========================================================
+    // 3. SCULPTED CUSHIONS, ROUNDED POCKET JAWS & SPLIT WOODEN RAILS
+    // =========================================================
+    const cornerMouth = spec.pocketRadius * 1.18;
+    const midMouth = spec.pocketRadius * 1.12;
+    const endCushionW = playW - cornerMouth * 2;
+    const sideCushionL = (halfL - cornerMouth) - midMouth;
+    const sideCushionCenterZ = (midMouth + (halfL - cornerMouth)) / 2;
+    const cHeight = 0.038;
+    const cY = H + cHeight / 2;
 
-    const addRail = (w, h, l, x, y, z, mat) => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, l), mat);
-      mesh.position.set(x, y, z);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.tableMeshGroup.add(mesh);
+    const addCushion = (w, l, x, z) => {
+      const m = this._createBeveledRail(w, cHeight, l, cushionMat, 0.005);
+      m.position.set(x, cY, z);
+      this.tableMeshGroup.add(m);
     };
 
-    // Place green cushions strictly OUTSIDE playW/playL so inner cushion face = exact physics wall!
-    const cThick = 0.032;
-    const cY = H + 0.018;
+    // 2 End cushions (exact inner face = ±halfL)
+    addCushion(endCushionW, cThick, 0, -halfL - cThick / 2);
+    addCushion(endCushionW, cThick, 0, halfL + cThick / 2);
+    addShadowStrip(endCushionW, 0.022, 0, -halfL + 0.011);
+    addShadowStrip(endCushionW, 0.022, 0, halfL - 0.011);
+
+    // 4 Side cushions (exact inner face = ±halfW)
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        addCushion(cThick, sideCushionL, sx * (halfW + cThick / 2), sz * sideCushionCenterZ);
+        addShadowStrip(0.022, sideCushionL, sx * (halfW - 0.011), sz * sideCushionCenterZ);
+      }
+    }
+
+    // 12 Rounded Cushion Jaw / Knuckle Endcaps (curving smoothly into pocket throats)
+    const jawGeo = new THREE.CylinderGeometry(cThick * 0.5, cThick * 0.52, cHeight, 16);
+    const addJawCap = (x, z) => {
+      const cap = new THREE.Mesh(jawGeo, cushionMat);
+      cap.position.set(x, cY, z);
+      cap.castShadow = true;
+      cap.receiveShadow = true;
+      this.tableMeshGroup.add(cap);
+    };
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        addJawCap(sx * (halfW - cornerMouth), sz * (halfL + cThick * 0.5));
+        addJawCap(sx * (halfW + cThick * 0.5), sz * (halfL - cornerMouth));
+      }
+      addJawCap(sx * (halfW + cThick * 0.5), -midMouth);
+      addJawCap(sx * (halfW + cThick * 0.5), midMouth);
+    }
+
+    // 6 Split Beveled Wooden Rails (stopping cleanly at the brass pocket plates — never crossing holes!)
     const railY = H + railHeight / 2 - 0.008;
-    const pocketGap = spec.pocketRadius * 2.25;
-    const halfSegL = (playL - pocketGap * 1.6) / 2;
-    const endSegW = playW - pocketGap * 1.15;
-    const fullOuterW = outerW + cThick * 2;
-    const fullOuterL = outerL + cThick * 2;
+    const endRailW = playW - spec.pocketRadius * 1.45;
+    const sideRailStart = spec.pocketRadius * 0.92;
+    const sideRailEnd = halfL - spec.pocketRadius * 0.72;
+    const sideRailL = sideRailEnd - sideRailStart;
+    const sideRailCenterZ = (sideRailStart + sideRailEnd) / 2;
 
-    // Outer wooden/carbon rails pushed outside cushions
-    addRail(fullOuterW, railHeight, railThick, 0, railY, -playL / 2 - cThick - railThick / 2, woodMat);
-    addRail(fullOuterW, railHeight, railThick, 0, railY, playL / 2 + cThick + railThick / 2, woodMat);
-    addRail(railThick, railHeight, fullOuterL, -playW / 2 - cThick - railThick / 2, railY, 0, woodMat);
-    addRail(railThick, railHeight, fullOuterL, playW / 2 + cThick + railThick / 2, railY, 0, woodMat);
+    const addWoodRail = (w, l, x, z) => {
+      const m = this._createBeveledRail(w, railHeight, l, woodMat, 0.007);
+      m.position.set(x, railY, z);
+      this.tableMeshGroup.add(m);
+    };
 
-    // Inner green cushions flush with exact physics boundary (-playW/2..+playW/2, -playL/2..+playL/2)
-    addRail(endSegW, 0.036, cThick, 0, cY, -playL / 2 - cThick / 2, cushionMat);
-    addRail(endSegW, 0.036, cThick, 0, cY, playL / 2 + cThick / 2, cushionMat);
-    addRail(cThick, 0.036, halfSegL, -playW / 2 - cThick / 2, cY, -playL / 4, cushionMat);
-    addRail(cThick, 0.036, halfSegL, -playW / 2 - cThick / 2, cY, playL / 4, cushionMat);
-    addRail(cThick, 0.036, halfSegL, playW / 2 + cThick / 2, cY, -playL / 4, cushionMat);
-    addRail(cThick, 0.036, halfSegL, playW / 2 + cThick / 2, cY, playL / 4, cushionMat);
+    // 2 End wooden rails
+    addWoodRail(endRailW, railThick, 0, -halfL - cThick - railThick / 2);
+    addWoodRail(endRailW, railThick, 0, halfL + cThick + railThick / 2);
 
-    addRail(outerW - 0.06, apronHeight, outerL - 0.06, 0, H - apronHeight / 2 - 0.02, 0, woodMat);
+    // 4 Side wooden rails
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        addWoodRail(railThick, sideRailL, sx * (halfW + cThick + railThick / 2), sz * sideRailCenterZ);
+      }
+    }
+
+    // Inlaid Brass / Pearl Sight Markers on top of wooden rails
+    const sightGeo = new THREE.CylinderGeometry(0.0065, 0.0065, 0.002, 12);
+    const sightY = H + railHeight - 0.0075;
+    for (const sz of [-1, 1]) {
+      for (const frac of [-0.25, 0, 0.25]) {
+        const dot = new THREE.Mesh(sightGeo, brassMat);
+        dot.position.set(frac * playW, sightY, sz * (halfL + cThick + railThick * 0.5));
+        this.tableMeshGroup.add(dot);
+      }
+    }
+    for (const sx of [-1, 1]) {
+      for (const frac of [-0.375, -0.25, -0.125, 0.125, 0.25, 0.375]) {
+        const dot = new THREE.Mesh(sightGeo, brassMat);
+        dot.position.set(sx * (halfW + cThick + railThick * 0.5), sightY, frac * playL);
+        this.tableMeshGroup.add(dot);
+      }
+    }
+
+    // Brass Tournament Nameplate on Baulk End Rail
+    const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.024, 0.006), brassMat);
+    plaque.position.set(0, railY, halfL + cThick + railThick + 0.001);
+    this.tableMeshGroup.add(plaque);
+
+    // =========================================================
+    // 4. DEEP 3D RECESSED POCKETS + BRASS PLATES + HANGING NETS
+    // =========================================================
+    const netProfile = [
+      new THREE.Vector2(0.008, -0.145),
+      new THREE.Vector2(0.036, -0.135),
+      new THREE.Vector2(0.044, -0.095),
+      new THREE.Vector2(0.049, -0.045),
+      new THREE.Vector2(0.053, 0.0),
+    ];
+    const baseNetGeo = new THREE.LatheGeometry(netProfile, 20);
+
+    for (const p of geom.pockets) {
+      const r = p.r * 1.03;
+      const isMiddle = p.id === 'ml' || p.id === 'mr';
+      const outX = p.x < 0 ? -1 : 1;
+      const outZ = isMiddle ? 0 : (p.z < 0 ? -1 : 1);
+      const outAngle = Math.atan2(outX, outZ);
+
+      const pGroup = new THREE.Group();
+      pGroup.position.set(p.x, H, p.z);
+      pGroup.rotation.y = outAngle;
+      this.tableMeshGroup.add(pGroup);
+
+      // 4a. Deep recessed inner dark pocket sleeve (extends 15cm DOWN into the table!)
+      const wellDepth = 0.15;
+      const wellMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(r, r * 0.9, wellDepth, 28, 1, true),
+        pocketWellMat
+      );
+      wellMesh.position.y = -wellDepth / 2;
+      pGroup.add(wellMesh);
+
+      // 4b. Pitch-black recessed pocket floor
+      const bottomDisc = new THREE.Mesh(
+        new THREE.CircleGeometry(r * 0.92, 24),
+        pocketBottomMat
+      );
+      bottomDisc.rotation.x = -Math.PI / 2;
+      bottomDisc.position.y = -wellDepth + 0.003;
+      pGroup.add(bottomDisc);
+
+      // 4c. Subtle beveled cloth lip around the hole drop-off
+      const clothLip = new THREE.Mesh(
+        new THREE.TorusGeometry(r + 0.002, 0.0045, 8, 28),
+        clothLipMat
+      );
+      clothLip.rotation.x = Math.PI / 2;
+      clothLip.position.y = -0.002;
+      pGroup.add(clothLip);
+
+      // 4d. Outer Curved Leather Hood + Brass Pocket Plate (wraps ONLY the rail side!)
+      const arcSpan = isMiddle ? Math.PI * 1.06 : Math.PI * 1.24;
+      const hoodR = r + 0.012;
+
+      // Dark leather inner wall rising from cloth to top of rail
+      const leatherHood = new THREE.Mesh(
+        new THREE.CylinderGeometry(hoodR, hoodR, 0.052, 24, 1, true, -arcSpan / 2, arcSpan),
+        leatherMat
+      );
+      leatherHood.position.y = 0.022;
+      pGroup.add(leatherHood);
+
+      // Top polished brass pocket plate covering the outer corner/side rail junction
+      const plateGeo = new THREE.RingGeometry(hoodR, hoodR + 0.056, 24, 1, 0, arcSpan);
+      plateGeo.rotateX(-Math.PI / 2);
+      plateGeo.rotateY(-(arcSpan / 2 + Math.PI / 2));
+      const plateMesh = new THREE.Mesh(plateGeo, brassMat);
+      plateMesh.position.y = railHeight - 0.0065;
+      pGroup.add(plateMesh);
+
+      // Polished Brass Curved Pocket Lip (flush with top of wooden rail)
+      const lipGeo = new THREE.TorusGeometry(hoodR + 0.006, 0.012, 12, 26, arcSpan);
+      lipGeo.rotateX(Math.PI / 2);
+      lipGeo.rotateY(arcSpan / 2 - Math.PI / 2);
+      const brassPlate = new THREE.Mesh(lipGeo, brassMat);
+      brassPlate.position.y = railHeight - 0.008;
+      pGroup.add(brassPlate);
+
+      // Outer curved leather/wood backing wall wrapping the exterior of the pocket plate
+      const outerSkirt = new THREE.Mesh(
+        new THREE.CylinderGeometry(hoodR + 0.056, hoodR + 0.056, railHeight + 0.012, 24, 1, true, -arcSpan / 2, arcSpan),
+        leatherMat
+      );
+      outerSkirt.position.y = railHeight / 2 - 0.012;
+      pGroup.add(outerSkirt);
+
+      // 4e. Hanging Woven Cotton Net + Leather Bottom Cup underneath table
+      const netScale = r / 0.055;
+      const netMesh = new THREE.Mesh(baseNetGeo, pocketNetMat);
+      netMesh.scale.set(netScale, 1.0, netScale);
+      netMesh.position.y = -0.14;
+      pGroup.add(netMesh);
+
+      const leatherCup = new THREE.Mesh(
+        new THREE.SphereGeometry(r * 0.68, 16, 10, 0, Math.PI * 2, Math.PI * 0.55, Math.PI * 0.45),
+        leatherMat
+      );
+      leatherCup.position.y = -0.255;
+      pGroup.add(leatherCup);
+
+      const netBrassRing = new THREE.Mesh(
+        new THREE.TorusGeometry(r * 0.96, 0.0045, 8, 22),
+        brassMat
+      );
+      netBrassRing.rotation.x = Math.PI / 2;
+      netBrassRing.position.y = -0.142;
+      pGroup.add(netBrassRing);
+    }
+
+    // =========================================================
+    // 5. RECESSED MULTI-TIER APRON & LED STRIP
+    // =========================================================
+    // Recessed strictly inside the 6 pocket wells so pockets & nets hang completely clear!
+    const apronW = playW - 0.14;
+    const apronL = playL - 0.14;
+    const apronMesh = this._createBeveledRail(apronW, apronHeight, apronL, woodMat, 0.008);
+    apronMesh.position.set(0, H - slateDepth - apronHeight / 2 + 0.004, 0);
+    this.tableMeshGroup.add(apronMesh);
+
+    const trimBand = new THREE.Mesh(
+      new THREE.BoxGeometry(apronW + 0.014, 0.016, apronL + 0.014),
+      darkApronMat
+    );
+    trimBand.position.set(0, H - slateDepth - apronHeight + 0.012, 0);
+    this.tableMeshGroup.add(trimBand);
+
+    const brassBand = new THREE.Mesh(
+      new THREE.BoxGeometry(apronW + 0.018, 0.007, apronL + 0.018),
+      brassMat
+    );
+    brassBand.position.set(0, H - slateDepth - apronHeight + 0.028, 0);
+    this.tableMeshGroup.add(brassBand);
 
     if (theme.ledColor) {
       const ledMat = new THREE.MeshBasicMaterial({ color: theme.ledColor });
-      const ledY = H - 0.02;
-      addRail(outerW + 0.008, 0.012, 0.012, 0, ledY, -outerL / 2, ledMat);
-      addRail(outerW + 0.008, 0.012, 0.012, 0, ledY, outerL / 2, ledMat);
-      addRail(0.012, 0.012, outerL + 0.008, -outerW / 2, ledY, 0, ledMat);
-      addRail(0.012, 0.012, outerL + 0.008, outerW / 2, ledY, 0, ledMat);
+      const ledY = H - slateDepth - 0.004;
+      const addLed = (w, h, l, x, z) => {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, l), ledMat);
+        m.position.set(x, ledY, z);
+        this.tableMeshGroup.add(m);
+      };
+      addLed(apronW + 0.025, 0.011, 0.011, 0, -apronL / 2 - 0.006);
+      addLed(apronW + 0.025, 0.011, 0.011, 0, apronL / 2 + 0.006);
+      addLed(0.011, 0.011, apronL + 0.025, -apronW / 2 - 0.006, 0);
+      addLed(0.011, 0.011, apronL + 0.025, apronW / 2 + 0.006, 0);
     }
 
-    // 4. Pockets
-    const pocketMat = new THREE.MeshBasicMaterial({ color: theme.pocketColor });
-    const trimMat = new THREE.MeshStandardMaterial({
-      color: theme.trimColor,
-      roughness: 0.25,
-      metalness: 0.85,
-    });
-    for (const p of geom.pockets) {
-      const hole = new THREE.Mesh(new THREE.CylinderGeometry(p.r, p.r * 0.9, 0.05, 24), pocketMat);
-      hole.position.set(p.x, H - 0.01, p.z);
-      this.tableMeshGroup.add(hole);
-
-      const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(p.r + 0.012, 0.012, 10, 24),
-        trimMat
-      );
-      ring.rotation.x = Math.PI / 2;
-      ring.position.set(p.x, H + 0.028, p.z);
-      this.tableMeshGroup.add(ring);
-    }
-
-    // 5. Legs (6 legs for 8ft/10ft, 8 legs for 12ft)
-    const legHeight = H - apronHeight;
-    const legGeo = new THREE.CylinderGeometry(0.052, 0.042, legHeight, 16);
-    const footGeo = new THREE.CylinderGeometry(0.048, 0.054, 0.035, 16);
-    const legX = outerW / 2 - 0.14;
+    // =========================================================
+    // 6. TURNED TOURNAMENT LEGS (6 legs 8/10ft, 8 legs 12ft)
+    // =========================================================
+    const legHeight = H - slateDepth - apronHeight + 0.015;
+    const legProfile = [
+      new THREE.Vector2(0.001, 0.0),
+      new THREE.Vector2(0.048, 0.0),
+      new THREE.Vector2(0.052, 0.025),
+      new THREE.Vector2(0.042, 0.042),
+      new THREE.Vector2(0.046, 0.09),
+      new THREE.Vector2(0.038, legHeight * 0.24),
+      new THREE.Vector2(0.056, legHeight * 0.56),
+      new THREE.Vector2(0.064, legHeight * 0.78),
+      new THREE.Vector2(0.052, legHeight * 0.84),
+      new THREE.Vector2(0.068, legHeight * 0.89),
+      new THREE.Vector2(0.064, legHeight),
+      new THREE.Vector2(0.001, legHeight),
+    ];
+    const turnedLegGeo = new THREE.LatheGeometry(legProfile, 20);
+    const brassFootGeo = new THREE.CylinderGeometry(0.046, 0.054, 0.036, 20);
+    const legX = apronW / 2 - 0.085;
     const legZPositions =
       spec.legs === 8
-        ? [-outerL / 2 + 0.18, -outerL / 6, outerL / 6, outerL / 2 - 0.18]
-        : [-outerL / 2 + 0.18, 0, outerL / 2 - 0.18];
+        ? [-apronL / 2 + 0.14, -apronL / 6, apronL / 6, apronL / 2 - 0.14]
+        : [-apronL / 2 + 0.14, 0, apronL / 2 - 0.14];
 
     for (const lz of legZPositions) {
       for (const lx of [-legX, legX]) {
-        const leg = new THREE.Mesh(legGeo, woodMat);
-        leg.position.set(lx, legHeight / 2, lz);
+        const leg = new THREE.Mesh(turnedLegGeo, woodMat);
+        leg.position.set(lx, 0, lz);
         leg.castShadow = true;
+        leg.receiveShadow = true;
         this.tableMeshGroup.add(leg);
 
-        const foot = new THREE.Mesh(footGeo, trimMat);
+        const foot = new THREE.Mesh(brassFootGeo, brassMat);
         foot.position.set(lx, 0.018, lz);
         this.tableMeshGroup.add(foot);
       }
     }
 
-    // 6. AR Floor Calibration Grid & Center Anchor Marker
+    // =========================================================
+    // 7. AR FLOOR CALIBRATION GRID & CENTER ANCHOR MARKER
+    // =========================================================
     const gridW = outerW + 0.45;
     const gridL = outerL + 0.45;
     const gridMat = new THREE.LineBasicMaterial({
@@ -387,7 +889,6 @@ export class SnookerScene {
       new THREE.Line(new THREE.BufferGeometry().setFromPoints(borderPts), gridMat)
     );
 
-    // Glowing floor center anchor ring directly under the blue spot
     const anchorRing = new THREE.Mesh(
       new THREE.RingGeometry(0.14, 0.18, 32),
       new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
@@ -490,7 +991,8 @@ export class SnookerScene {
   }
 
   syncBalls(balls, dt = 0.016) {
-    const H = (TABLE_SIZES[this.sizeKey] || TABLE_SIZES['12ft']).height;
+    const geom = getTableGeometry(this.sizeKey);
+    const H = geom.spec.height;
     const ballY = H + BALL_RADIUS;
 
     const activeIds = new Set(balls.map((b) => b.id));
@@ -498,19 +1000,21 @@ export class SnookerScene {
       if (!activeIds.has(id)) {
         this.ballsGroup.remove(mesh);
         this.ballMeshes.delete(id);
+        this.droppingBalls.delete(id);
+        this._prevPotted.delete(id);
       }
     }
 
     for (const b of balls) {
       let mesh = this.ballMeshes.get(b.id);
       if (!mesh) {
-        const geo = new THREE.SphereGeometry(BALL_RADIUS, 24, 24);
+        const geo = new THREE.SphereGeometry(BALL_RADIUS, 28, 28);
         const mat = new THREE.MeshPhysicalMaterial({
           color: b.color,
-          roughness: 0.12,
+          roughness: 0.09,
           metalness: 0.04,
           clearcoat: 1.0,
-          clearcoatRoughness: 0.08,
+          clearcoatRoughness: 0.05,
         });
         mesh = new THREE.Mesh(geo, mat);
         mesh.castShadow = true;
@@ -519,8 +1023,52 @@ export class SnookerScene {
         this.ballMeshes.set(b.id, mesh);
       }
 
-      mesh.visible = !b.potted;
-      if (!b.potted) {
+      const wasPotted = this._prevPotted.get(b.id) || false;
+      if (b.potted && !wasPotted) {
+        // Trigger realistic gravity drop into the nearest recessed pocket well
+        let nearest = geom.pockets[0];
+        let bestD = Infinity;
+        for (const p of geom.pockets) {
+          const d = Math.hypot(b.x - p.x, b.z - p.z);
+          if (d < bestD) {
+            bestD = d;
+            nearest = p;
+          }
+        }
+        this.droppingBalls.set(b.id, {
+          x: b.x,
+          y: ballY,
+          z: b.z,
+          px: nearest.x,
+          pz: nearest.z,
+          vy: -0.15,
+          elapsed: 0,
+        });
+      } else if (!b.potted) {
+        this.droppingBalls.delete(b.id);
+      }
+      this._prevPotted.set(b.id, Boolean(b.potted));
+
+      if (b.potted) {
+        const drop = this.droppingBalls.get(b.id);
+        if (drop) {
+          drop.elapsed += dt;
+          const pull = Math.min(1, dt * 14);
+          drop.x += (drop.px - drop.x) * pull;
+          drop.z += (drop.pz - drop.z) * pull;
+          drop.vy -= 9.81 * dt;
+          drop.y += drop.vy * dt;
+          mesh.visible = true;
+          mesh.position.set(drop.x, drop.y, drop.z);
+          if (drop.y < H - 0.13 || drop.elapsed > 0.32) {
+            this.droppingBalls.delete(b.id);
+            mesh.visible = false;
+          }
+        } else {
+          mesh.visible = false;
+        }
+      } else {
+        mesh.visible = true;
         mesh.position.set(b.x, ballY, b.z);
         // True 3D spin visualization (Top/Back spin wx/wz + Side English wy)
         if (typeof b.wx === 'number' && typeof b.wz === 'number') {
