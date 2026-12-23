@@ -34,6 +34,7 @@ export class SnookerScene {
       beta: 75,
       gamma: 0,
       screenAngle: 0,
+      resolvedScreenAngle: null,
       headingDeg: null,
       hasGyro: false,
       yawOffsetRad: 0,
@@ -49,6 +50,8 @@ export class SnookerScene {
     this._zee = new THREE.Vector3(0, 0, 1);
     this._upY = new THREE.Vector3(0, 1, 0);
     this._fwd = new THREE.Vector3();
+    this._tmpRight = new THREE.Vector3();
+    this._tmpUp = new THREE.Vector3();
     this._euler = new THREE.Euler();
     this._q0 = new THREE.Quaternion();
     this._q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)); // -PI/2 around X
@@ -241,6 +244,7 @@ export class SnookerScene {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.deviceOrient.screenAngle = window.screen?.orientation?.angle ?? window.orientation ?? 0;
+    this.deviceOrient.resolvedScreenAngle = null;
   }
 
   /**
@@ -1190,11 +1194,42 @@ export class SnookerScene {
     const alpha = THREE.MathUtils.degToRad(this.deviceOrient.alpha || 0);
     const beta = THREE.MathUtils.degToRad(this.deviceOrient.beta || 0);
     const gamma = THREE.MathUtils.degToRad(this.deviceOrient.gamma || 0);
-    const orient = THREE.MathUtils.degToRad(this.deviceOrient.screenAngle || 0);
 
     this._euler.set(beta, alpha, -gamma, 'YXZ');
     this._qDevice.setFromEuler(this._euler);
     this._qDevice.multiply(this._q1);
+
+    // Self-calibrating World-UP (+Y) screen orientation resolver:
+    // Automatically locks the exact 0°/90°/-90°/180° screen roll so the 3D table horizon
+    // is ALWAYS flat and level on every iPadOS / iOS / Android model, regardless of
+    // whether Safari reports portrait-native or landscape-native IMU angles.
+    this._tmpRight.set(1, 0, 0).applyQuaternion(this._qDevice);
+    this._tmpUp.set(0, 1, 0).applyQuaternion(this._qDevice);
+    const ry = this._tmpRight.y;
+    const uy = this._tmpUp.y;
+
+    if (Math.hypot(ry, uy) > 0.35) {
+      let bestAngle = 0;
+      let bestUp = uy;
+      if (ry > bestUp) { bestUp = ry; bestAngle = 90; }
+      if (-ry > bestUp) { bestUp = -ry; bestAngle = -90; }
+      if (-uy > bestUp) { bestUp = -uy; bestAngle = 180; }
+
+      if (this.deviceOrient.resolvedScreenAngle === null) {
+        this.deviceOrient.resolvedScreenAngle = bestAngle;
+      } else if (bestAngle !== this.deviceOrient.resolvedScreenAngle) {
+        const curRad = THREE.MathUtils.degToRad(this.deviceOrient.resolvedScreenAngle);
+        const curUp = Math.sin(curRad) * ry + Math.cos(curRad) * uy;
+        if (bestUp > 0.55 && bestUp > curUp + 0.25) {
+          this.deviceOrient.resolvedScreenAngle = bestAngle;
+        }
+      }
+    }
+
+    const finalAngle = this.deviceOrient.resolvedScreenAngle !== null
+      ? this.deviceOrient.resolvedScreenAngle
+      : (this.deviceOrient.screenAngle || 0);
+    const orient = THREE.MathUtils.degToRad(finalAngle);
     this._qDevice.multiply(this._q0.setFromAxisAngle(this._zee, -orient));
 
     this._qYawOffset.setFromAxisAngle(this._upY, this.deviceOrient.yawOffsetRad);
